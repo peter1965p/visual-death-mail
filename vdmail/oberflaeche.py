@@ -1,10 +1,11 @@
 """Qt-Oberfläche: drei Spalten (Ordner, Liste, Leser), Suche beim Tippen, KI-Tagesübersicht. Kein Web, keine Browser-Engine."""
 import html
 import time
+from pathlib import Path
 from datetime import datetime
 
 from PyQt6.QtCore import QAbstractListModel, QModelIndex, QRect, QSize, Qt, QThread, QTimer, QUrl, pyqtSignal
-from PyQt6.QtGui import QColor, QDesktopServices, QFont, QFontMetrics, QKeySequence, QPainter, QPen, QShortcut
+from PyQt6.QtGui import QIcon, QColor, QDesktopServices, QFont, QFontMetrics, QKeySequence, QPainter, QPen, QShortcut
 from PyQt6.QtWidgets import (QApplication, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem,
                              QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QStyledItemDelegate, QTextBrowser,
                              QVBoxLayout, QWidget, QFormLayout)
@@ -14,6 +15,7 @@ import json
 from . import VERSION, abruf, google, ki, mailleser, schluessel, thunderbird
 
 BLAU, ORANGE, GRUEN = "#5aa0e6", "#f5a623", "#39ff14"  # Grün nur für „NEU“
+ICON = Path(__file__).parent / "assets" / "vdmail.svg"
 STIL = f"""
 * {{ font-family: "Noto Sans", sans-serif; font-size: 13px; color: #e7e8ec; }}
 QMainWindow, QWidget#grund {{ background: #1a1c22; }}
@@ -862,6 +864,9 @@ class Hauptfenster(QMainWindow):
 
 def starten(speicher, pfad, demo=False, aufnahme=None):
     app = QApplication.instance() or QApplication([])
+    app.setApplicationName("Visual Death Mail")
+    app.setDesktopFileName("visual-death-mail")  # damit Taskleiste und Starter dasselbe Symbol zeigen
+    app.setWindowIcon(QIcon(str(ICON)))
     f = Hauptfenster(speicher, pfad, demo)
     if aufnahme:  # Bildschirmfoto für die Doku, ohne Fenster auf dem Schirm
         f.show()

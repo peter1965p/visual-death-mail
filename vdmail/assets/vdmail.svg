@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="grund" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2a3350"/><stop offset="1" stop-color="#14161b"/></linearGradient>
+    <linearGradient id="bauch" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#cfd8e6"/></linearGradient>
+    <linearGradient id="flieger" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffc55a"/><stop offset="1" stop-color="#f5a623"/></linearGradient>
+  </defs>
+  <rect x="6" y="6" width="244" height="244" rx="56" fill="url(#grund)" stroke="#383b47" stroke-width="3"/>
+  <!-- Spur des Papierfliegers -->
+  <path d="M170 120 C 172 92, 182 78, 196 68" fill="none" stroke="#5aa0e6" stroke-width="3.5" stroke-linecap="round" stroke-dasharray="1 9"/>
+  <!-- Füße -->
+  <ellipse cx="94" cy="226" rx="24" ry="10" fill="#f5a623"/><ellipse cx="146" cy="226" rx="24" ry="10" fill="#f5a623"/>
+  <!-- linker Flügel, hängt -->
+  <ellipse cx="58" cy="158" rx="12" ry="36" transform="rotate(16 58 158)" fill="#1a1d27" stroke="#5aa0e6" stroke-opacity=".55" stroke-width="2"/>
+  <!-- Körper -->
+  <path d="M120 40 C 80 40, 58 78, 58 128 C 58 186, 78 222, 120 222 C 162 222, 182 186, 182 128 C 182 78, 160 40, 120 40 Z" fill="#1a1d27" stroke="#5aa0e6" stroke-opacity=".55" stroke-width="2.5"/>
+  <!-- Bauch -->
+  <path d="M120 100 C 94 100, 80 132, 80 160 C 80 196, 96 214, 120 214 C 144 214, 160 196, 160 160 C 160 132, 146 100, 120 100 Z" fill="url(#bauch)"/>
+  <!-- Gesicht -->
+  <ellipse cx="102" cy="84" rx="13" ry="15" fill="#fff"/><ellipse cx="138" cy="84" rx="13" ry="15" fill="#fff"/>
+  <circle cx="106" cy="87" r="6" fill="#0d0e12"/><circle cx="134" cy="87" r="6" fill="#0d0e12"/>
+  <circle cx="108" cy="84.5" r="2" fill="#fff"/><circle cx="136" cy="84.5" r="2" fill="#fff"/>
+  <path d="M100 104 C 108 94, 132 94, 140 104 C 134 124, 106 124, 100 104 Z" fill="#f5a623"/>
+  <path d="M104 106 C 114 110, 126 110, 136 106" fill="none" stroke="#c47f12" stroke-width="2" stroke-linecap="round"/>
+  <!-- rechter Flügel, hebt den Papierflieger -->
+  <ellipse cx="178" cy="126" rx="12" ry="36" transform="rotate(-32 178 126)" fill="#1a1d27" stroke="#5aa0e6" stroke-opacity=".55" stroke-width="2"/>
+  <!-- Papierflieger: zwei Flügel, Mittelfalz, kleine Kielfläche -->
+  <g>
+    <path d="M236 40 L186 66 L206 84 Z" fill="url(#flieger)"/>
+    <path d="M236 40 L206 84 L216 106 Z" fill="#d98f14"/>
+    <path d="M206 84 L216 106 L202 94 Z" fill="#a8680c"/>
+    <path d="M236 40 L206 84" stroke="#fff3d6" stroke-width="2" stroke-linecap="round" opacity=".95"/>
+  </g>
+</svg>
