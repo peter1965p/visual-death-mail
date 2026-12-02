@@ -17,9 +17,6 @@ def main(argv=None):
     s = Speicher(pfad)
     if ist_demo and not s.konten():
         demo.fuellen(s)
-    if not ist_demo and not s.konten():
-        print("Noch kein Konto eingerichtet. Zum Ausprobieren: python3 -m vdmail --demo")
-        return 1
     if pfad == ":memory:":  # Aufnahme: der KI-Thread öffnet eine eigene Verbindung, nimmt aber nichts aus dem Speicher
         pass
     return oberflaeche.starten(s, pfad, ist_demo, aufnahme)
