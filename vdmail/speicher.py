@@ -1,0 +1,128 @@
+"""Lokaler Speicher: SQLite mit Volltextsuche (FTS5). Alle Mails liegen auf dem Rechner, die Suche braucht kein Netz."""
+import re
+import sqlite3
+import time
+from pathlib import Path
+
+SCHEMA = """
+create table if not exists konten (id integer primary key, name text not null, adresse text not null unique, art text not null default 'imap');
+create table if not exists ordner (id integer primary key, konto integer not null references konten(id) on delete cascade,
+    name text not null, unique(konto, name));
+create table if not exists nachrichten (
+    id integer primary key, konto integer not null, ordner integer not null references ordner(id) on delete cascade,
+    uid integer not null, msgid text, von text, von_adresse text, an text, betreff text, datum integer,
+    gelesen integer not null default 0, markiert integer not null default 0, text text, anhaenge text default '',
+    tracker integer not null default 0, unique(ordner, uid));
+create index if not exists nachrichten_datum on nachrichten(ordner, datum desc);
+create virtual table if not exists suche using fts5(betreff, von, text, content='nachrichten', content_rowid='id',
+    tokenize='unicode61 remove_diacritics 2');
+create trigger if not exists n_neu after insert on nachrichten begin
+    insert into suche(rowid, betreff, von, text) values (new.id, new.betreff, new.von, new.text); end;
+create trigger if not exists n_weg after delete on nachrichten begin
+    insert into suche(suche, rowid, betreff, von, text) values ('delete', old.id, old.betreff, old.von, old.text); end;
+"""
+
+
+def suchausdruck(eingabe: str) -> str:
+    """Macht aus Tipperei einen sicheren FTS5-Ausdruck: jedes Wort wird zur Vorsilbensuche, Sonderzeichen fallen weg."""
+    worte = re.findall(r"[\w@.-]+", eingabe, flags=re.UNICODE)
+    return " ".join('"' + w.replace('"', "") + '"*' for w in worte if w.strip(".-"))
+
+
+class Speicher:
+    def __init__(self, pfad="vdmail.db"):
+        if pfad != ":memory:":
+            Path(pfad).parent.mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(str(pfad), check_same_thread=False)
+        self.db.row_factory = sqlite3.Row
+        self.db.execute("pragma foreign_keys = on")
+        self.db.execute("pragma journal_mode = wal")
+        self.db.executescript(SCHEMA)
+        spalten = {r[1] for r in self.db.execute("pragma table_info(konten)")}
+        for sp, typ in (("benutzer", "text"), ("imap_server", "text"), ("imap_port", "integer default 993"),
+                        ("smtp_server", "text"), ("smtp_port", "integer default 465")):
+            if sp not in spalten:  # ältere Datenbanken nachrüsten
+                self.db.execute(f"alter table konten add column {sp} {typ}")
+        self.db.commit()
+
+    # ----- Konten und Ordner -----
+    def konto_anlegen(self, name: str, adresse: str, art: str = "imap") -> int:
+        self.db.execute("insert or ignore into konten(name, adresse, art) values (?,?,?)", (name, adresse, art))
+        self.db.commit()
+        return self.db.execute("select id from konten where adresse=?", (adresse,)).fetchone()[0]
+
+    def konto_einrichten(self, name, adresse, benutzer, imap_server, smtp_server, imap_port=993, smtp_port=465) -> int:
+        kid = self.konto_anlegen(name, adresse)
+        self.db.execute("update konten set benutzer=?, imap_server=?, imap_port=?, smtp_server=?, smtp_port=? where id=?",
+                        (benutzer, imap_server, imap_port, smtp_server, smtp_port, kid))
+        self.db.commit()
+        return kid
+
+    def konten(self):
+        return self.db.execute("select * from konten order by name").fetchall()
+
+    def ordner_id(self, konto: int, name: str) -> int:
+        self.db.execute("insert or ignore into ordner(konto, name) values (?,?)", (konto, name))
+        self.db.commit()
+        return self.db.execute("select id from ordner where konto=? and name=?", (konto, name)).fetchone()[0]
+
+    def ordner_liste(self, konto: int):
+        """Ordner mit Zahl der ungelesenen Mails."""
+        return self.db.execute(
+            "select o.id, o.name, count(n.id) as gesamt, coalesce(sum(1 - n.gelesen), 0) as ungelesen from ordner o "
+            "left join nachrichten n on n.ordner = o.id where o.konto = ? group by o.id order by "
+            "case o.name when 'INBOX' then 0 else 1 end, o.name", (konto,)).fetchall()
+
+    # ----- Nachrichten -----
+    def hoechste_uid(self, ordner: int) -> int:
+        return self.db.execute("select coalesce(max(uid), 0) from nachrichten where ordner=?", (ordner,)).fetchone()[0]
+
+    def speichern(self, konto: int, ordner: int, uid: int, m: dict, gelesen: bool = False) -> int | None:
+        """Legt eine gelesene Mail ab (m kommt aus mailleser.lesen); gibt die neue ID zurück, bei Dublette None."""
+        try:
+            cur = self.db.execute(
+                "insert into nachrichten(konto, ordner, uid, msgid, von, von_adresse, an, betreff, datum, gelesen, text, anhaenge, tracker) "
+                "values (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (konto, ordner, uid, m.get("msgid"), m.get("von"), m.get("von_adresse"), m.get("an"), m.get("betreff"),
+                 m.get("datum") or int(time.time()), int(gelesen), m.get("text", ""), "\n".join(m.get("anhaenge", [])),
+                 int(m.get("tracker", False))))
+        except sqlite3.IntegrityError:
+            return None
+        return cur.lastrowid
+
+    def fertig(self):
+        self.db.commit()
+
+    def nachrichten(self, ordner: int, grenze: int = 500, ab: int = 0):
+        return self.db.execute(
+            "select id, von, von_adresse, betreff, datum, gelesen, markiert, anhaenge != '' as anhang, tracker, substr(text, 1, 160) as vorschau "
+            "from nachrichten where ordner=? order by datum desc limit ? offset ?", (ordner, grenze, ab)).fetchall()
+
+    def nachricht(self, nid: int):
+        return self.db.execute("select * from nachrichten where id=?", (nid,)).fetchone()
+
+    def lesen_setzen(self, nid: int, gelesen: bool = True):
+        self.db.execute("update nachrichten set gelesen=? where id=?", (int(gelesen), nid))
+        self.db.commit()
+
+    def markieren(self, nid: int, wert: bool):
+        self.db.execute("update nachrichten set markiert=? where id=?", (int(wert), nid))
+        self.db.commit()
+
+    def suchen(self, eingabe: str, konto: int | None = None, grenze: int = 300):
+        ausdruck = suchausdruck(eingabe)
+        if not ausdruck:
+            return []
+        sql = ("select n.id, n.von, n.von_adresse, n.betreff, n.datum, n.gelesen, n.markiert, n.anhaenge != '' as anhang, n.tracker, "
+               "snippet(suche, 2, '[', ']', ' … ', 12) as vorschau from suche join nachrichten n on n.id = suche.rowid where suche match ?")
+        arg = [ausdruck]
+        if konto:
+            sql += " and n.konto = ?"
+            arg.append(konto)
+        return self.db.execute(sql + " order by bm25(suche, 8.0, 3.0, 1.0) limit ?", (*arg, grenze)).fetchall()
+
+    def heute(self, seit: int, grenze: int = 60):
+        """Mails seit einem Zeitpunkt für die KI-Übersicht, ungelesene zuerst."""
+        return self.db.execute(
+            "select id, von, von_adresse, betreff, datum, gelesen, substr(text, 1, 600) as text from nachrichten "
+            "where datum >= ? order by gelesen asc, datum desc limit ?", (seit, grenze)).fetchall()
