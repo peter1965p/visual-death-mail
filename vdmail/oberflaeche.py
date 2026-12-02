@@ -5,7 +5,7 @@ from datetime import datetime
 
 from PyQt6.QtCore import QAbstractListModel, QModelIndex, QRect, QSize, Qt, QThread, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QColor, QDesktopServices, QFont, QFontMetrics, QKeySequence, QPainter, QPen, QShortcut
-from PyQt6.QtWidgets import (QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem,
+from PyQt6.QtWidgets import (QApplication, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem,
                              QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QStyledItemDelegate, QTextBrowser,
                              QVBoxLayout, QWidget, QFormLayout)
 
@@ -141,40 +141,47 @@ class KiThread(QThread):
 
 
 class AbrufThread(QThread):
-    """Holt neue Mails aller Ordner im Hintergrund; hat eine eigene Datenbankverbindung."""
+    """Holt neue Mails aller Ordner aller Konten im Hintergrund; hat eine eigene Datenbankverbindung."""
     stand = pyqtSignal(str)
     fertig = pyqtSignal(int, str)
 
-    def __init__(self, pfad, konto_id):
+    def __init__(self, pfad, konto_ids):
         super().__init__()
-        self.pfad, self.konto_id = pfad, konto_id
+        self.pfad, self.ids = pfad, list(konto_ids)
 
     def run(self):
         from .speicher import Speicher
         s = Speicher(self.pfad)
-        k = s.db.execute("select * from konten where id=?", (self.konto_id,)).fetchone()
-        try:
-            if k["art"] == "google":
-                imap = abruf.imap_verbinden(k["imap_server"], k["benutzer"] or k["adresse"], token=google.zugriff(k["adresse"], schluessel.holen))
-            else:
-                kennwort = schluessel.holen(k["adresse"])
-                if not kennwort:
-                    raise RuntimeError("Kein Kennwort im Schlüsselbund. Bitte das Konto neu einrichten.")
-                imap = abruf.imap_verbinden(k["imap_server"], k["benutzer"] or k["adresse"], kennwort, port=k["imap_port"] or 993)
-            neu = 0
+        neu, fehler = 0, []
+        for kid in self.ids:
+            k = s.db.execute("select * from konten where id=?", (kid,)).fetchone()
+            if not k or not k["imap_server"]:
+                continue
             try:
-                for name in abruf.ordner_namen(imap):
-                    self.stand.emit(f"Abruf: {name} …")
-                    oid = s.ordner_id(k["id"], name)
-                    neu += abruf.neue_holen(imap, s, k["id"], name, oid)
-            finally:
-                try:
-                    imap.logout()
-                except Exception:  # noqa: BLE001
-                    pass
-            self.fertig.emit(neu, "")
-        except Exception as e:  # noqa: BLE001 – jeder Fehler gehört in die Statuszeile, nicht in eine Absturzmeldung
-            self.fertig.emit(-1, str(e)[:200])
+                neu += self.konto_holen(s, k)
+            except Exception as e:  # noqa: BLE001 – ein kaputtes Konto darf die anderen nicht aufhalten
+                fehler.append(f"{k['adresse']}: {str(e)[:120]}")
+        self.fertig.emit(neu if not fehler or neu else -1, "; ".join(fehler))
+
+    def konto_holen(self, s, k):
+        if k["art"] == "google":
+            imap = abruf.imap_verbinden(k["imap_server"], k["benutzer"] or k["adresse"], token=google.zugriff(k["adresse"], schluessel.holen))
+        else:
+            kennwort = schluessel.holen(k["adresse"])
+            if not kennwort:
+                raise RuntimeError("Kein Kennwort im Schlüsselbund. Bitte das Konto neu einrichten.")
+            imap = abruf.imap_verbinden(k["imap_server"], k["benutzer"] or k["adresse"], kennwort, port=k["imap_port"] or 993)
+        neu = 0
+        try:
+            for name in abruf.ordner_namen(imap):
+                self.stand.emit(f"Abruf {k['adresse']}: {abruf.utf7_dekodieren(name)} …")
+                neu += abruf.neue_holen(imap, s, k["id"], name, s.ordner_id(k["id"], name))
+        finally:
+            try:
+                imap.logout()
+            except Exception:  # noqa: BLE001
+                pass
+        return neu
 
 
 class GoogleThread(QThread):
@@ -523,10 +530,11 @@ class Hauptfenster(QMainWindow):
                        f'<span style="font-size:17px;font-weight:700;color:{ORANGE}">Mail</span>')
         titel.setContentsMargins(16, 0, 0, 0)
         sl.addWidget(titel)
-        self.kontoname = QLabel("")
-        self.kontoname.setObjectName("klein")
-        self.kontoname.setContentsMargins(16, 2, 0, 10)
-        sl.addWidget(self.kontoname)
+        self.kontowahl = QComboBox()
+        self.kontowahl.setStyleSheet("QComboBox { margin: 4px 14px 10px 14px; padding: 6px 10px; border: 1px solid #383b47; border-radius: 8px; background: #1d1f26; }"
+                                     "QComboBox QAbstractItemView { background: #1d1f26; selection-background-color: #2c303b; }")
+        self.kontowahl.currentIndexChanged.connect(self.konto_gewaehlt)
+        sl.addWidget(self.kontowahl)
         neu = QPushButton("＋  Neue Mail")
         neu.setObjectName("voll")
         neu.clicked.connect(lambda: self.neue_mail())
@@ -617,15 +625,31 @@ class Hauptfenster(QMainWindow):
             self.auto.start()
             QTimer.singleShot(400, self.abrufen)
         QShortcut(QKeySequence("Ctrl+N"), self, lambda: self.neue_mail())
+        self.konten_laden()
         self.ordner_laden()
         self.start_ansicht()
+        if not demo and not self.konto:  # erster Start: gleich beim Konto anfangen
+            QTimer.singleShot(300, self.konto_hinzufuegen)
 
     # ---------- Daten ----------
+    def konten_laden(self, waehle=None):
+        self.kontowahl.blockSignals(True)
+        self.kontowahl.clear()
+        for k in self.s.konten():
+            self.kontowahl.addItem(k["adresse"], k["id"])
+        i = self.kontowahl.findData(waehle if waehle else (self.konto["id"] if self.konto else -1))
+        self.kontowahl.setCurrentIndex(max(0, i))
+        self.kontowahl.blockSignals(False)
+        self.konto = next((k for k in self.s.konten() if k["id"] == self.kontowahl.currentData()), None)
+
+    def konto_gewaehlt(self, _):
+        self.konto = next((k for k in self.s.konten() if k["id"] == self.kontowahl.currentData()), None)
+        self.ordner_laden()
+
     def ordner_laden(self):
         self.ordnerliste.clear()
         if not self.konto:
             return
-        self.kontoname.setText(self.konto["adresse"])
         for o in self.s.ordner_liste(self.konto["id"]):
             sym = {"INBOX": "📥", "Gesendet": "📤", "Rechnungen": "🧾"}.get(o["name"], "📁")
             name = "Posteingang" if o["name"] == "INBOX" else abruf.utf7_dekodieren(o["name"])
@@ -755,17 +779,20 @@ class Hauptfenster(QMainWindow):
             self.status("Als ungelesen markiert")
 
     def konto_hinzufuegen(self):
+        vorher = {k["id"] for k in self.s.konten()}
         if KontoDialog(self, self.s).exec():
-            self.konto = self.s.konten()[-1] if not self.konto or self.demo else self.konto
+            neu = [k["id"] for k in self.s.konten() if k["id"] not in vorher]
             self.demo = False
+            self.konten_laden(neu[0] if neu else None)
             self.ordner_laden()
             self.auto.start()
             self.abrufen()
 
     def abrufen(self):
-        if self.demo or not self.konto or not self.konto["imap_server"] or (self.abruf_thread and self.abruf_thread.isRunning()):
+        ids = [k["id"] for k in self.s.konten() if k["imap_server"]]
+        if self.demo or not ids or (self.abruf_thread and self.abruf_thread.isRunning()):
             return
-        self.abruf_thread = AbrufThread(self.pfad, self.konto["id"])
+        self.abruf_thread = AbrufThread(self.pfad, ids)
         self.abruf_thread.stand.connect(self.status)
         self.abruf_thread.fertig.connect(self.abruf_fertig)
         self.abruf_thread.start()
@@ -774,9 +801,9 @@ class Hauptfenster(QMainWindow):
     def abruf_fertig(self, neu, fehler):
         if neu < 0:
             return self.status(f"Abruf fehlgeschlagen: {fehler}")
-        self.status(f"Abruf fertig: {neu} neue Mails" if neu else "Abruf fertig: nichts Neues")
+        self.status((f"Abruf fertig: {neu} neue Mails" if neu else "Abruf fertig: nichts Neues") + (f" · Probleme: {fehler}" if fehler else ""))
         if neu:
-            alt, ordner = self.ordnerliste.currentRow(), self.ordner
+            alt = self.ordnerliste.currentRow()
             self.ordner_laden()
             self.ordnerliste.setCurrentRow(alt if alt >= 0 else 0)
 
