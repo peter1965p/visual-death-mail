@@ -9,7 +9,9 @@ from PyQt6.QtWidgets import (QApplication, QDialog, QFrame, QHBoxLayout, QLabel,
                              QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QStyledItemDelegate, QTextBrowser,
                              QVBoxLayout, QWidget, QFormLayout)
 
-from . import VERSION, abruf, ki, mailleser, schluessel
+import json
+
+from . import VERSION, abruf, google, ki, mailleser, schluessel, thunderbird
 
 BLAU, ORANGE, GRUEN = "#5aa0e6", "#f5a623", "#39ff14"  # Grün nur für „NEU“
 STIL = f"""
@@ -152,10 +154,13 @@ class AbrufThread(QThread):
         s = Speicher(self.pfad)
         k = s.db.execute("select * from konten where id=?", (self.konto_id,)).fetchone()
         try:
-            kennwort = schluessel.holen(k["adresse"])
-            if not kennwort:
-                raise RuntimeError("Kein Kennwort im Schlüsselbund. Bitte das Konto neu einrichten.")
-            imap = abruf.imap_verbinden(k["imap_server"], k["benutzer"] or k["adresse"], kennwort, port=k["imap_port"] or 993)
+            if k["art"] == "google":
+                imap = abruf.imap_verbinden(k["imap_server"], k["benutzer"] or k["adresse"], token=google.zugriff(k["adresse"], schluessel.holen))
+            else:
+                kennwort = schluessel.holen(k["adresse"])
+                if not kennwort:
+                    raise RuntimeError("Kein Kennwort im Schlüsselbund. Bitte das Konto neu einrichten.")
+                imap = abruf.imap_verbinden(k["imap_server"], k["benutzer"] or k["adresse"], kennwort, port=k["imap_port"] or 993)
             neu = 0
             try:
                 for name in abruf.ordner_namen(imap):
@@ -172,6 +177,153 @@ class AbrufThread(QThread):
             self.fertig.emit(-1, str(e)[:200])
 
 
+class GoogleThread(QThread):
+    stand = pyqtSignal(str)
+    fertig = pyqtSignal(dict)
+    fehler = pyqtSignal(str)
+
+    def __init__(self, client_id, client_secret, mail=""):
+        super().__init__()
+        self.c, self.mail = (client_id, client_secret), mail
+
+    def run(self):
+        try:
+            self.fertig.emit(google.anmelden(*self.c, mail=self.mail, melden=self.stand.emit,
+                                             oeffnen=lambda u: QDesktopServices.openUrl(QUrl(u))))
+        except Exception as e:  # noqa: BLE001
+            self.fehler.emit(str(e)[:300])
+
+
+class GoogleZugang(QDialog):
+    """Einmalig: Client-ID und Geheimnis aus dem eigenen Google-Cloud-Projekt. Landen im Schlüsselbund."""
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setWindowTitle("Google-Zugang einrichten")
+        self.resize(560, 380)
+        lay = QVBoxLayout(self)
+        t = QLabel("Damit sich das Programm mit Google anmelden darf, braucht es einen eigenen Zugang aus deinem Google-Cloud-Projekt:<br><br>"
+                   "1. console.cloud.google.com → APIs &amp; Dienste → Anmeldedaten → <b>OAuth-Client-ID erstellen</b><br>"
+                   "2. Anwendungstyp <b>Desktop-App</b><br>"
+                   "3. Gmail-Zugriff erlauben (Zustimmungsbildschirm: dich als Testnutzer eintragen)<br>"
+                   "4. Client-ID und Geheimnis hier einfügen<br><br>"
+                   "Beides landet im Schlüsselbund des Systems, nicht in einer Datei.")
+        t.setWordWrap(True)
+        t.setTextFormat(Qt.TextFormat.RichText)
+        lay.addWidget(t)
+        f = QFormLayout()
+        self.cid, self.geheim = QLineEdit(), QLineEdit()
+        self.geheim.setEchoMode(QLineEdit.EchoMode.Password)
+        f.addRow("Client-ID", self.cid)
+        f.addRow("Geheimnis", self.geheim)
+        lay.addLayout(f)
+        lay.addStretch()
+        leiste = QHBoxLayout()
+        leiste.addStretch()
+        ab = QPushButton("Abbrechen")
+        ab.clicked.connect(self.reject)
+        ok = QPushButton("Speichern")
+        ok.setObjectName("voll")
+        ok.clicked.connect(self.speichern)
+        leiste.addWidget(ab)
+        leiste.addWidget(ok)
+        lay.addLayout(leiste)
+
+    def speichern(self):
+        i, g = self.cid.text().strip(), self.geheim.text().strip()
+        if not i.endswith(".apps.googleusercontent.com") or not g:
+            QMessageBox.warning(self, "Google", "Die Client-ID endet auf .apps.googleusercontent.com. Bitte beides vollständig einfügen.")
+            return
+        try:
+            schluessel.speichern(google.CLIENT_SCHLUESSEL, json.dumps({"id": i, "secret": g}))
+        except schluessel.SchluesselFehler as e:
+            QMessageBox.warning(self, "Schlüsselbund", str(e))
+            return
+        self.accept()
+
+
+class ThunderbirdImport(QDialog):
+    """Konten aus Thunderbird übernehmen. Konten mit Kennwort werden samt Kennwort (lokal ausgelesen) angelegt; Google-Konten
+    werden nur vorgemerkt, denn der Google-Zugang von Thunderbird gehört Thunderbird."""
+    ART = {"imap": "mit Kennwort", "google": "Google", "oauth": "OAuth (nicht unterstützt)"}
+
+    def __init__(self, parent, speicher):
+        super().__init__(parent)
+        self.s, self.google_adressen = speicher, []
+        self.setWindowTitle("Aus Thunderbird übernehmen")
+        self.resize(560, 420)
+        lay = QVBoxLayout(self)
+        self.liste = QListWidget()
+        lay.addWidget(self.liste, 1)
+        self.hinweis = QLabel("")
+        self.hinweis.setObjectName("klein")
+        self.hinweis.setWordWrap(True)
+        lay.addWidget(self.hinweis)
+        self.konten = []
+        for pfad in thunderbird.profile():
+            try:
+                self.konten += [(pfad, k) for k in thunderbird.konten_lesen(thunderbird.prefs_lesen(pfad / "prefs.js"))]
+            except OSError:
+                continue
+        bekannt = {k["adresse"] for k in self.s.konten()}
+        for pfad, k in self.konten:
+            it = QListWidgetItem(f"{k['adresse']}   ·   {k['imap_server']}   ·   {self.ART.get(k['art'], k['art'])}")
+            ok = k["imap_sicherung"] == "ssl" and k["art"] != "oauth" and k["smtp_server"] and k["adresse"] not in bekannt
+            it.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable if ok else Qt.ItemFlag.NoItemFlags)
+            it.setCheckState(Qt.CheckState.Checked if ok else Qt.CheckState.Unchecked)
+            it.setData(Qt.ItemDataRole.UserRole, len(self.liste_daten()))
+            self.liste.addItem(it)
+        self.hinweis.setText("Nicht auswählbar sind Konten, die es hier schon gibt, ohne TLS oder mit fremdem OAuth. "
+                             "Die Kennwörter liest das Programm lokal aus Thunderbird (nur ohne Hauptkennwort) und legt sie im Schlüsselbund ab. "
+                             "Thunderbird selbst bleibt unverändert." if self.konten else "Es wurde kein Thunderbird-Profil gefunden.")
+        leiste = QHBoxLayout()
+        leiste.addStretch()
+        ab = QPushButton("Abbrechen")
+        ab.clicked.connect(self.reject)
+        self.ok = QPushButton("Auswahl übernehmen")
+        self.ok.setObjectName("voll")
+        self.ok.clicked.connect(self.uebernehmen)
+        leiste.addWidget(ab)
+        leiste.addWidget(self.ok)
+        lay.addLayout(leiste)
+
+    def liste_daten(self):
+        return [i for i in range(self.liste.count())]
+
+    def uebernehmen(self):
+        gewaehlt = [self.konten[i] for i in range(self.liste.count())
+                    if self.liste.item(i).checkState() == Qt.CheckState.Checked]
+        pw, fehler, angelegt = {}, "", 0
+        profile = {p for p, _ in gewaehlt}
+        for p in profile:
+            try:
+                pw.update(thunderbird.kennwoerter_lesen(p))
+            except thunderbird.ThunderbirdFehler as e:
+                fehler = str(e)
+        ohne = []
+        for _, k in gewaehlt:
+            if k["art"] == "google":
+                self.google_adressen.append(k["adresse"])
+                continue
+            kennwort = pw.get(("imap", k["imap_server"], k["benutzer"]))
+            if not kennwort:
+                ohne.append(k["adresse"])
+                continue
+            try:
+                schluessel.speichern(k["adresse"], kennwort)
+            except schluessel.SchluesselFehler as e:
+                return QMessageBox.warning(self, "Schlüsselbund", str(e))
+            self.s.konto_einrichten(k["name"] or k["adresse"], k["adresse"], k["benutzer"], k["imap_server"], k["smtp_server"],
+                                    k["imap_port"], k["smtp_port"])
+            angelegt += 1
+        meldung = f"{angelegt} Konto/Konten übernommen."
+        if self.google_adressen:
+            meldung += f"\n\nGoogle-Konten ({', '.join(self.google_adressen)}): bitte über „Mit Google anmelden“ verbinden."
+        if ohne or fehler:
+            meldung += "\n\nOhne Kennwort geblieben: " + (", ".join(ohne) or "–") + (f"\n{fehler}" if fehler else "") + "\nDas Kennwort kannst du im Konto-Dialog nachtragen."
+        QMessageBox.information(self, "Thunderbird", meldung)
+        self.accept() if angelegt else self.reject()
+
+
 class KontoDialog(QDialog):
     ANBIETER = {"gmail.com": ("imap.gmail.com", "smtp.gmail.com"), "googlemail.com": ("imap.gmail.com", "smtp.gmail.com"),
                 "gmx.de": ("imap.gmx.net", "mail.gmx.net"), "gmx.net": ("imap.gmx.net", "mail.gmx.net"),
@@ -182,7 +334,7 @@ class KontoDialog(QDialog):
         super().__init__(parent)
         self.s = speicher
         self.setWindowTitle("Konto hinzufügen")
-        self.resize(520, 360)
+        self.resize(540, 440)
         f = QFormLayout()
         self.name, self.adresse, self.kennwort = QLineEdit(), QLineEdit(), QLineEdit()
         self.imap, self.smtp = QLineEdit(), QLineEdit()
@@ -195,6 +347,17 @@ class KontoDialog(QDialog):
         hinweis.setObjectName("klein")
         hinweis.setWordWrap(True)
         lay = QVBoxLayout(self)
+        self.g_knopf = QPushButton("G   Mit Google anmelden")
+        self.g_knopf.setObjectName("blau")
+        self.g_knopf.clicked.connect(self.google_anmelden)
+        lay.addWidget(self.g_knopf)
+        if thunderbird.profile():
+            tb = QPushButton("Konten aus Thunderbird übernehmen")
+            tb.clicked.connect(self.aus_thunderbird)
+            lay.addWidget(tb)
+        self.g_status = QLabel("Für Gmail ohne App-Kennwort. Oder unten per Kennwort:")
+        self.g_status.setObjectName("klein")
+        lay.addWidget(self.g_status)
         lay.addLayout(f)
         lay.addWidget(hinweis)
         lay.addStretch()
@@ -209,6 +372,46 @@ class KontoDialog(QDialog):
         leiste.addWidget(ok)
         lay.addLayout(leiste)
         self.adresse.textChanged.connect(self.vorschlag)
+
+    def aus_thunderbird(self):
+        d = ThunderbirdImport(self, self.s)
+        d.exec()
+        if d.google_adressen:
+            self.adresse.setText(d.google_adressen[0])
+            self.g_status.setText(f"Google-Konto {d.google_adressen[0]}: oben „Mit Google anmelden“ klicken.")
+        if self.s.konten() and d.result() == QDialog.DialogCode.Accepted:
+            self.accept()
+
+    def google_anmelden(self):
+        if not schluessel.holen(google.CLIENT_SCHLUESSEL):
+            if not GoogleZugang(self).exec():
+                return
+        c = json.loads(schluessel.holen(google.CLIENT_SCHLUESSEL))
+        self.g_knopf.setEnabled(False)
+        self.g_knopf.setText("Warte auf den Browser …")
+        self.gthread = GoogleThread(c["id"], c["secret"], self.adresse.text().strip())
+        self.gthread.stand.connect(self.g_status.setText)
+        self.gthread.fertig.connect(self.google_fertig)
+        self.gthread.fehler.connect(self.google_fehler)
+        self.gthread.start()
+
+    def google_fertig(self, d):
+        mail = d["mail"] or self.adresse.text().strip()
+        if "@" not in mail:
+            return self.google_fehler("Google hat keine Adresse geliefert. Bitte oben die Adresse eintragen und noch einmal versuchen.")
+        try:
+            schluessel.speichern("google:" + mail, d["refresh_token"])
+        except schluessel.SchluesselFehler as e:
+            return self.google_fehler(str(e))
+        google._zwischen[mail] = (d["access_token"], d["ablauf"])
+        self.s.konto_einrichten(self.name.text().strip() or mail, mail, mail, "imap.gmail.com", "smtp.gmail.com", art="google")
+        self.accept()
+
+    def google_fehler(self, text):
+        self.g_knopf.setEnabled(True)
+        self.g_knopf.setText("G   Mit Google anmelden")
+        self.g_status.setText("Anmeldung fehlgeschlagen.")
+        QMessageBox.warning(self, "Google", text)
 
     def vorschlag(self, text):
         d = text.split("@")[-1].lower() if "@" in text else ""
@@ -272,11 +475,14 @@ class NeueMail(QDialog):
         k = self.konto
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            kennwort = schluessel.holen(k["adresse"])
-            if not kennwort:
-                raise RuntimeError("Kein Kennwort im Schlüsselbund.")
             msg = abruf.nachricht_bauen(k["adresse"], self.an.text().strip(), self.betreff.text().strip(), self.text.toPlainText())
-            smtp = abruf.smtp_verbinden(k["smtp_server"], k["benutzer"] or k["adresse"], kennwort, k["smtp_port"] or 465)
+            if k["art"] == "google":
+                smtp = abruf.smtp_verbinden_oauth(k["smtp_server"], k["benutzer"] or k["adresse"], google.zugriff(k["adresse"], schluessel.holen), k["smtp_port"] or 465)
+            else:
+                kennwort = schluessel.holen(k["adresse"])
+                if not kennwort:
+                    raise RuntimeError("Kein Kennwort im Schlüsselbund.")
+                smtp = abruf.smtp_verbinden(k["smtp_server"], k["benutzer"] or k["adresse"], kennwort, k["smtp_port"] or 465)
             try:
                 abruf.senden(smtp, msg)
             finally:

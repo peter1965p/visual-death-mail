@@ -7,7 +7,7 @@ import ssl
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
 
-from . import mailleser
+from . import google, mailleser
 
 MAX_MAILGROESSE = 25 * 1024 * 1024
 
@@ -76,7 +76,7 @@ def imap_verbinden(server: str, benutzer: str, kennwort: str | None = None, toke
     """Sichere IMAP-Verbindung (TLS). Mit `token` Google/Microsoft per XOAUTH2, sonst mit Kennwort."""
     imap = imaplib.IMAP4_SSL(server, port, ssl_context=ssl.create_default_context(), timeout=30)
     if token:
-        imap.authenticate("XOAUTH2", lambda _: f"user={benutzer}\x01auth=Bearer {token}\x01\x01".encode())
+        imap.authenticate("XOAUTH2", lambda _: google.xoauth2(benutzer, token).encode())
     else:
         imap.login(benutzer, kennwort or "")
     return imap
@@ -102,4 +102,15 @@ def senden(smtp, nachricht: EmailMessage):
 def smtp_verbinden(server: str, benutzer: str, kennwort: str, port: int = 465):
     s = smtplib.SMTP_SSL(server, port, context=ssl.create_default_context(), timeout=30)
     s.login(benutzer, kennwort)
+    return s
+
+
+def smtp_verbinden_oauth(server: str, benutzer: str, token: str, port: int = 465):
+    """SMTP-Anmeldung mit Zugriffs-Token (XOAUTH2), für Google-Konten."""
+    s = smtplib.SMTP_SSL(server, port, context=ssl.create_default_context(), timeout=30)
+    s.ehlo()
+    code, antwort = s.docmd("AUTH", "XOAUTH2 " + base64.b64encode(google.xoauth2(benutzer, token).encode()).decode())
+    if code != 235:
+        s.close()
+        raise smtplib.SMTPAuthenticationError(code, antwort)
     return s

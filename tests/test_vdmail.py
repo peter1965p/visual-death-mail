@@ -1,10 +1,12 @@
+import json
 import os
 import sys
+import threading
 import time
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from vdmail import abruf, demo, ki, mailleser, schluessel  # noqa: E402
+from vdmail import abruf, demo, google, ki, mailleser, schluessel  # noqa: E402
 from vdmail.speicher import Speicher, suchausdruck  # noqa: E402
 
 HTML_MAIL = (b"From: =?utf-8?q?Max_M=C3=BCller?= <max@beispiel.example>\r\nTo: peter@beispiel.example\r\nSubject: =?utf-8?q?Gr=C3=BC=C3=9Fe?=\r\n"
@@ -180,3 +182,147 @@ class SchluesselTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GoogleTests(unittest.TestCase):
+    def test_pkce_nach_rfc7636(self):
+        import base64, hashlib
+        v, c = google.pkce_paar()
+        self.assertTrue(43 <= len(v) <= 128)
+        self.assertEqual(c, base64.urlsafe_b64encode(hashlib.sha256(v.encode()).digest()).rstrip(b"=").decode())
+        # Beispiel aus dem RFC
+        self.assertEqual(google._b64url(hashlib.sha256(b"dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk").digest()),
+                         "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
+
+    def test_auth_url_hat_pkce_und_keine_geheimnisse(self):
+        u = google.auth_url("id.apps.googleusercontent.com", "http://127.0.0.1:5555", "CH", "ST", "a@b.de")
+        import urllib.parse as up
+        q = dict(up.parse_qsl(up.urlsplit(u).query))
+        self.assertEqual((q["code_challenge_method"], q["response_type"], q["access_type"], q["login_hint"]), ("S256", "code", "offline", "a@b.de"))
+        self.assertIn("https://mail.google.com/", q["scope"])
+        self.assertNotIn("secret", u.lower())
+
+    def _anmelden(self, antwort, post=None):
+        """Spielt den Browser: ruft die Rückkehr-Adresse mit der gewünschten Antwort auf."""
+        import urllib.request
+        import urllib.parse as up
+
+        def oeffnen(url):
+            q = dict(up.parse_qsl(up.urlsplit(url).query))
+            teile = {"state": q["state"], **antwort(q)}
+            threading.Thread(target=lambda: urllib.request.urlopen(q["redirect_uri"] + "/?" + up.urlencode(teile), timeout=5).read(), daemon=True).start()
+        return google.anmelden("cid", "geheim", oeffnen=oeffnen, post=post, zeit=10)
+
+    def test_ganze_anmeldung_mit_falschem_browser(self):
+        import base64
+        gesehen = {}
+
+        def post(url, daten):
+            gesehen.update(daten)
+            payload = base64.urlsafe_b64encode(json.dumps({"email": "peter@gmail.example"}).encode()).decode().rstrip("=")
+            return {"refresh_token": "R", "access_token": "A", "expires_in": 3599, "id_token": f"x.{payload}.y"}
+        r = self._anmelden(lambda q: {"code": "C123"}, post)
+        self.assertEqual((r["mail"], r["refresh_token"], r["access_token"]), ("peter@gmail.example", "R", "A"))
+        self.assertEqual((gesehen["code"], gesehen["grant_type"], gesehen["client_secret"]), ("C123", "authorization_code", "geheim"))
+        self.assertTrue(len(gesehen["code_verifier"]) >= 43 and gesehen["redirect_uri"].startswith("http://127.0.0.1:"))
+
+    def test_falscher_state_und_ablehnung(self):
+        def nie(url, daten):
+            raise AssertionError("darf nicht getauscht werden")
+        with self.assertRaises(google.GoogleFehler) as e:
+            self._anmelden(lambda q: {"code": "C", "state": "FALSCH"}, nie)
+        self.assertIn("falscher Zustand", str(e.exception))
+        with self.assertRaises(google.GoogleFehler) as e:
+            self._anmelden(lambda q: {"error": "access_denied"}, nie)
+        self.assertIn("abgelehnt", str(e.exception))
+
+    def test_ohne_erneuerungstoken_klare_meldung(self):
+        with self.assertRaises(google.GoogleFehler) as e:
+            self._anmelden(lambda q: {"code": "C"}, lambda u, d: {"access_token": "A", "expires_in": 3600})
+        self.assertIn("Erneuerungs-Token", str(e.exception))
+
+    def test_zugriff_wird_zwischengespeichert_und_erneuert(self):
+        google._zwischen.clear()
+        aufrufe = []
+        geheim = {google.CLIENT_SCHLUESSEL: json.dumps({"id": "i", "secret": "s"}), "google:a@b.de": "REFRESH\n"}
+
+        def post(url, daten):
+            aufrufe.append(daten["refresh_token"])
+            return {"access_token": f"T{len(aufrufe)}", "expires_in": 3600}
+        t = [1000.0]
+        self.assertEqual(google.zugriff("a@b.de", geheim.get, post, lambda: t[0]), "T1")
+        self.assertEqual(google.zugriff("a@b.de", geheim.get, post, lambda: t[0] + 100), "T1")  # noch gültig
+        self.assertEqual(google.zugriff("a@b.de", geheim.get, post, lambda: t[0] + 3600), "T2")  # fast abgelaufen
+        self.assertEqual(aufrufe, ["REFRESH", "REFRESH"])
+        with self.assertRaises(google.GoogleFehler):
+            google._zwischen.clear()
+            google.zugriff("x@y.de", geheim.get, post)
+
+    def test_xoauth2_und_smtp(self):
+        self.assertEqual(google.xoauth2("a@b.de", "T"), "user=a@b.de\x01auth=Bearer T\x01\x01")
+
+
+PREFS = '''user_pref("mail.accountmanager.accounts", "account1,account2,account3,account4");
+user_pref("mail.account.account1.server", "server1");
+user_pref("mail.account.account1.identities", "id1");
+user_pref("mail.server.server1.type", "imap");
+user_pref("mail.server.server1.hostname", "imap.firma.example");
+user_pref("mail.server.server1.userName", "peter@firma.example");
+user_pref("mail.server.server1.socketType", 2);
+user_pref("mail.identity.id1.fullName", "Peter Test");
+user_pref("mail.identity.id1.useremail", "peter@firma.example");
+user_pref("mail.identity.id1.smtpServer", "smtp1");
+user_pref("mail.smtpserver.smtp1.hostname", "smtp.firma.example");
+user_pref("mail.smtpserver.smtp1.try_ssl", 3);
+user_pref("mail.account.account2.server", "server2");
+user_pref("mail.account.account2.identities", "id2");
+user_pref("mail.server.server2.type", "imap");
+user_pref("mail.server.server2.hostname", "imap.gmail.com");
+user_pref("mail.server.server2.userName", "test@gmail.com");
+user_pref("mail.server.server2.socketType", 2);
+user_pref("mail.server.server2.authMethod", 10);
+user_pref("mail.identity.id2.useremail", "test@gmail.com");
+user_pref("mail.account.account3.server", "server3");
+user_pref("mail.server.server3.type", "pop3");
+user_pref("mail.server.server3.hostname", "pop.alt.example");
+user_pref("mail.account.account4.server", "server4");
+user_pref("mail.server.server4.type", "none");
+'''
+
+
+class ThunderbirdTests(unittest.TestCase):
+    def test_konten_aus_prefs(self):
+        import tempfile
+        from pathlib import Path
+        from vdmail import thunderbird
+        with tempfile.TemporaryDirectory() as t:
+            Path(t, "prefs.js").write_text(PREFS)
+            k = thunderbird.konten_lesen(thunderbird.prefs_lesen(Path(t, "prefs.js")))
+        self.assertEqual(len(k), 2)  # POP3 und lokale Ordner fallen weg
+        a, g = k
+        self.assertEqual((a["adresse"], a["imap_server"], a["imap_port"], a["imap_sicherung"], a["smtp_server"], a["smtp_port"], a["art"]),
+                         ("peter@firma.example", "imap.firma.example", 993, "ssl", "smtp.firma.example", 465, "imap"))
+        self.assertEqual((g["art"], g["adresse"]), ("google", "test@gmail.com"))
+
+    def test_kennwoerter_aus_logins_mit_falscher_entschluesselung(self):
+        import base64
+        from vdmail import thunderbird
+        logins = {"logins": [
+            {"hostname": "imap://imap.firma.example", "encryptedUsername": base64.b64encode(b"peter@firma.example").decode(),
+             "encryptedPassword": base64.b64encode(b"geheim").decode()},
+            {"hostname": "https://webseite.example", "encryptedUsername": "AA==", "encryptedPassword": "AA=="},
+            {"hostname": "smtp://smtp.firma.example", "encryptedUsername": "!!", "encryptedPassword": "!!"}]}
+        erg = thunderbird.passwoerter_aus_logins(logins, lambda b: b)
+        self.assertEqual(erg, {("imap", "imap.firma.example", "peter@firma.example"): "geheim"})  # Webseiten und kaputte Einträge werden ignoriert
+
+    def test_profile_findet_standard_zuerst(self):
+        import tempfile
+        from pathlib import Path
+        from vdmail import thunderbird
+        with tempfile.TemporaryDirectory() as t:
+            tb = Path(t, ".thunderbird")
+            for n in ("a.alt", "b.default-release"):
+                (tb / n).mkdir(parents=True)
+                (tb / n / "prefs.js").write_text("")
+            (tb / "profiles.ini").write_text("[Profile0]\nName=alt\nIsRelative=1\nPath=a.alt\n\n[Profile1]\nName=neu\nIsRelative=1\nPath=b.default-release\nDefault=1\n")
+            self.assertEqual([p.name for p in thunderbird.profile(Path(t))], ["b.default-release", "a.alt"])
