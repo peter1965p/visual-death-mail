@@ -1,0 +1,105 @@
+"""Mails per IMAP holen und senden per SMTP. Verbindungen werden von außen übergeben, damit alles ohne Netz testbar bleibt."""
+import base64
+import imaplib
+import re
+import smtplib
+import ssl
+from email.message import EmailMessage
+from email.utils import formatdate, make_msgid
+
+from . import mailleser
+
+MAX_MAILGROESSE = 25 * 1024 * 1024
+
+
+LISTE = re.compile(r'^\((?P<flags>[^)]*)\)\s+(?:"(?:[^"\\]|\\.)*"|NIL)\s+(?P<name>.+)$')
+
+
+def utf7_dekodieren(name: str) -> str:
+    """IMAP-Ordnernamen sind „modifiziertes UTF-7“ („Entw&APw-rfe“ = „Entwürfe“); nur für die Anzeige."""
+    def teil(m):
+        if m.group(1) == "":
+            return "&"
+        b = m.group(1).replace(",", "/")
+        try:
+            return base64.b64decode(b + "=" * (-len(b) % 4)).decode("utf-16-be")
+        except (ValueError, UnicodeError):
+            return m.group(0)
+    return re.sub(r"&([^-]*)-", teil, name)
+
+
+def ordner_namen(imap) -> list[str]:
+    """Ordnerliste des Servers (so, wie der Server sie nennt, ohne Anführungszeichen); nur auswählbare Ordner."""
+    typ, daten = imap.list()
+    namen = []
+    for z in daten or []:
+        z = z.decode("utf-8", "replace") if isinstance(z, bytes) else z
+        m = LISTE.match(z.strip())
+        if not m or "\\noselect" in m.group("flags").lower():
+            continue
+        n = m.group("name").strip()
+        if n.startswith('"') and n.endswith('"') and len(n) >= 2:
+            n = n[1:-1].replace('\\"', '"').replace("\\\\", "\\")
+        if n:
+            namen.append(n)
+    return namen
+
+
+def neue_holen(imap, speicher, konto: int, ordner_name: str, ordner: int, grenze: int = 300, fortschritt=lambda n, von: None) -> int:
+    """Holt alle Mails mit höherer UID als die zuletzt gespeicherte (höchstens `grenze` der neuesten). Gibt die Zahl der neuen Mails zurück."""
+    typ, _ = imap.select('"' + ordner_name.replace("\\", "\\\\").replace('"', '\\"') + '"', readonly=True)
+    if typ != "OK":
+        return 0
+    letzte = speicher.hoechste_uid(ordner)
+    typ, daten = imap.uid("SEARCH", None, f"UID {letzte + 1}:*")
+    uids = sorted(int(u) for u in (daten[0] or b"").split() if int(u) > letzte)
+    uids = uids[-grenze:]
+    neu = 0
+    for i, uid in enumerate(uids, 1):
+        typ, teile = imap.uid("FETCH", str(uid), "(FLAGS BODY.PEEK[])")
+        if typ != "OK" or not teile or not isinstance(teile[0], tuple):
+            continue
+        kopf, roh = teile[0]
+        if len(roh) > MAX_MAILGROESSE:
+            continue
+        gelesen = b"\\Seen" in kopf
+        if speicher.speichern(konto, ordner, uid, mailleser.lesen(roh), gelesen):
+            neu += 1
+        if i % 20 == 0:
+            speicher.fertig()
+        fortschritt(i, len(uids))
+    speicher.fertig()
+    return neu
+
+
+def imap_verbinden(server: str, benutzer: str, kennwort: str | None = None, token: str | None = None, port: int = 993):
+    """Sichere IMAP-Verbindung (TLS). Mit `token` Google/Microsoft per XOAUTH2, sonst mit Kennwort."""
+    imap = imaplib.IMAP4_SSL(server, port, ssl_context=ssl.create_default_context(), timeout=30)
+    if token:
+        imap.authenticate("XOAUTH2", lambda _: f"user={benutzer}\x01auth=Bearer {token}\x01\x01".encode())
+    else:
+        imap.login(benutzer, kennwort or "")
+    return imap
+
+
+def nachricht_bauen(von: str, an: str, betreff: str, text: str, in_antwort_auf: str | None = None) -> EmailMessage:
+    if any(z in f"{an}{betreff}{von}" for z in "\r\n"):
+        raise ValueError("Zeilenumbruch in Kopfzeile (Einschleusung) abgelehnt.")
+    m = EmailMessage()
+    m["From"], m["To"], m["Subject"] = von, an, betreff
+    m["Date"], m["Message-ID"] = formatdate(localtime=True), make_msgid(domain=von.split("@")[-1].strip("> ") or "localhost")
+    if in_antwort_auf:
+        m["In-Reply-To"] = m["References"] = in_antwort_auf
+    m.set_content(text)
+    return m
+
+
+def senden(smtp, nachricht: EmailMessage):
+    """Schickt eine Nachricht über eine geöffnete SMTP-Verbindung."""
+    smtp.send_message(nachricht)
+
+
+def smtp_verbinden(server: str, benutzer: str, kennwort: str, port: int = 465):
+    s = smtplib.SMTP_SSL(server, port, context=ssl.create_default_context(), timeout=30)
+    s.login(benutzer, kennwort)
+    return s

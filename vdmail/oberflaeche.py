@@ -1,0 +1,611 @@
+"""Qt-Oberfläche: drei Spalten (Ordner, Liste, Leser), Suche beim Tippen, KI-Tagesübersicht. Kein Web, keine Browser-Engine."""
+import html
+import time
+from datetime import datetime
+
+from PyQt6.QtCore import QAbstractListModel, QModelIndex, QRect, QSize, Qt, QThread, QTimer, QUrl, pyqtSignal
+from PyQt6.QtGui import QColor, QDesktopServices, QFont, QFontMetrics, QKeySequence, QPainter, QPen, QShortcut
+from PyQt6.QtWidgets import (QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem,
+                             QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QStyledItemDelegate, QTextBrowser,
+                             QVBoxLayout, QWidget, QFormLayout)
+
+from . import VERSION, abruf, ki, mailleser, schluessel
+
+BLAU, ORANGE, GRUEN = "#5aa0e6", "#f5a623", "#39ff14"  # Grün nur für „NEU“
+STIL = f"""
+* {{ font-family: "Noto Sans", sans-serif; font-size: 13px; color: #e7e8ec; }}
+QMainWindow, QWidget#grund {{ background: #1a1c22; }}
+QWidget#seite {{ background: #1c1e24; border-right: 1px solid #383b47; }}
+QLineEdit, QPlainTextEdit {{ background: #1d1f26; border: 1px solid #383b47; border-radius: 8px; padding: 8px 10px; }}
+QLineEdit:focus, QPlainTextEdit:focus {{ border-color: {BLAU}; }}
+QPushButton {{ background: transparent; border: 1px solid #383b47; border-radius: 8px; padding: 7px 14px; }}
+QPushButton:hover {{ border-color: {BLAU}; }}
+QPushButton#voll {{ background: {ORANGE}; color: #1a1c22; border-color: {ORANGE}; font-weight: 700; }}
+QPushButton#blau {{ border-color: {BLAU}; color: {BLAU}; }}
+QListWidget {{ background: transparent; border: 0; outline: 0; }}
+QListWidget::item {{ padding: 8px 12px; border-radius: 8px; margin: 1px 6px; }}
+QListWidget::item:selected {{ background: #2c303b; color: {ORANGE}; }}
+QListView {{ background: #1a1c22; border: 0; outline: 0; }}
+QTextBrowser {{ background: #1a1c22; border: 0; padding: 0; }}
+QSplitter::handle {{ background: #383b47; width: 1px; }}
+QLabel#klein {{ color: #9a9eab; font-size: 11px; }}
+QFrame#karte {{ background: #252833; border: 1px solid #383b47; border-radius: 12px; }}
+QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
+QScrollBar::handle:vertical {{ background: #383b47; border-radius: 4px; min-height: 30px; }}
+QScrollBar::handle:vertical:hover {{ background: {BLAU}; }}
+QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::sub-page {{ background: none; height: 0; width: 0; }}
+QScrollBar:horizontal {{ height: 0; }}
+QStatusBar {{ background: #1c1e24; color: #9a9eab; padding-left: 10px; }}
+QStatusBar QLabel {{ color: #9a9eab; }}
+"""
+
+
+def kurz_datum(ts: int | None) -> str:
+    if not ts:
+        return ""
+    d = datetime.fromtimestamp(ts)
+    jetzt = datetime.now()
+    if d.date() == jetzt.date():
+        return d.strftime("%H:%M")
+    if (jetzt.date() - d.date()).days < 7:
+        return ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")[d.weekday()] + d.strftime(" %H:%M")
+    return d.strftime("%d.%m.%y")
+
+
+class ListenModell(QAbstractListModel):
+    def __init__(self):
+        super().__init__()
+        self.zeilen = []
+
+    def setzen(self, zeilen):
+        self.beginResetModel()
+        self.zeilen = list(zeilen)
+        self.endResetModel()
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.zeilen)
+
+    def data(self, index, rolle=Qt.ItemDataRole.DisplayRole):
+        if rolle == Qt.ItemDataRole.UserRole and index.isValid():
+            return self.zeilen[index.row()]
+        return None
+
+
+class Zeile(QStyledItemDelegate):
+    HOEHE = 74
+
+    def sizeHint(self, option, index):
+        return QSize(option.rect.width(), self.HOEHE)
+
+    def paint(self, p: QPainter, option, index):
+        z = index.data(Qt.ItemDataRole.UserRole)
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = option.rect.adjusted(6, 2, -6, -2)
+        gewaehlt = bool(option.state & option.state.__class__.State_Selected)
+        if gewaehlt:
+            p.setBrush(QColor("#2c303b"))
+            p.setPen(QPen(QColor(ORANGE), 1.4))
+            p.drawRoundedRect(r, 9, 9)
+        elif option.state & option.state.__class__.State_MouseOver:
+            p.setBrush(QColor("#22252d"))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.drawRoundedRect(r, 9, 9)
+        ungelesen = not z["gelesen"]
+        if ungelesen:
+            p.setBrush(QColor(BLAU))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.drawEllipse(r.left() + 9, r.top() + 14, 8, 8)
+        x, breite = r.left() + 26, r.width() - 36
+        fett, normal = QFont(option.font), QFont(option.font)
+        fett.setBold(True)
+        fett.setPointSizeF(10.2)
+        normal.setPointSizeF(9.6)
+        datum = kurz_datum(z["datum"])
+        p.setFont(normal)
+        dw = QFontMetrics(normal).horizontalAdvance(datum)
+        p.setPen(QColor("#9a9eab"))
+        p.drawText(QRect(r.right() - dw - 10, r.top() + 8, dw, 20), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, datum)
+        p.setFont(fett if ungelesen else normal)
+        p.setPen(QColor(ORANGE if ungelesen else "#c9ccd6"))
+        p.drawText(QRect(x, r.top() + 8, breite - dw - 14, 20), Qt.AlignmentFlag.AlignVCenter,
+                   QFontMetrics(p.font()).elidedText(z["von"] or "", Qt.TextElideMode.ElideRight, breite - dw - 14))
+        zeile2 = QFont(fett if ungelesen else normal)
+        p.setFont(zeile2)
+        p.setPen(QColor("#e7e8ec" if ungelesen else "#aeb1bd"))
+        icons = (" 📎" if z["anhang"] else "") + (" 🛡" if z["tracker"] else "")
+        p.drawText(QRect(x, r.top() + 29, breite, 20), Qt.AlignmentFlag.AlignVCenter,
+                   QFontMetrics(p.font()).elidedText((z["betreff"] or "") + icons, Qt.TextElideMode.ElideRight, breite))
+        p.setFont(normal)
+        p.setPen(QColor("#7d8190"))
+        vorschau = " ".join((z["vorschau"] or "").split())
+        p.drawText(QRect(x, r.top() + 49, breite, 18), Qt.AlignmentFlag.AlignVCenter,
+                   QFontMetrics(normal).elidedText(vorschau, Qt.TextElideMode.ElideRight, breite))
+        p.restore()
+
+
+class KiThread(QThread):
+    fertig = pyqtSignal(str, str)
+
+    def __init__(self, speicher_pfad, anbieter):
+        super().__init__()
+        self.pfad, self.anbieter = speicher_pfad, anbieter
+
+    def run(self):
+        from .speicher import Speicher  # eigene Verbindung im Thread
+        s = Speicher(self.pfad)
+        text, quelle = ki.tagesuebersicht(s, self.anbieter)
+        self.fertig.emit(text, quelle)
+
+
+class AbrufThread(QThread):
+    """Holt neue Mails aller Ordner im Hintergrund; hat eine eigene Datenbankverbindung."""
+    stand = pyqtSignal(str)
+    fertig = pyqtSignal(int, str)
+
+    def __init__(self, pfad, konto_id):
+        super().__init__()
+        self.pfad, self.konto_id = pfad, konto_id
+
+    def run(self):
+        from .speicher import Speicher
+        s = Speicher(self.pfad)
+        k = s.db.execute("select * from konten where id=?", (self.konto_id,)).fetchone()
+        try:
+            kennwort = schluessel.holen(k["adresse"])
+            if not kennwort:
+                raise RuntimeError("Kein Kennwort im Schlüsselbund. Bitte das Konto neu einrichten.")
+            imap = abruf.imap_verbinden(k["imap_server"], k["benutzer"] or k["adresse"], kennwort, port=k["imap_port"] or 993)
+            neu = 0
+            try:
+                for name in abruf.ordner_namen(imap):
+                    self.stand.emit(f"Abruf: {name} …")
+                    oid = s.ordner_id(k["id"], name)
+                    neu += abruf.neue_holen(imap, s, k["id"], name, oid)
+            finally:
+                try:
+                    imap.logout()
+                except Exception:  # noqa: BLE001
+                    pass
+            self.fertig.emit(neu, "")
+        except Exception as e:  # noqa: BLE001 – jeder Fehler gehört in die Statuszeile, nicht in eine Absturzmeldung
+            self.fertig.emit(-1, str(e)[:200])
+
+
+class KontoDialog(QDialog):
+    ANBIETER = {"gmail.com": ("imap.gmail.com", "smtp.gmail.com"), "googlemail.com": ("imap.gmail.com", "smtp.gmail.com"),
+                "gmx.de": ("imap.gmx.net", "mail.gmx.net"), "gmx.net": ("imap.gmx.net", "mail.gmx.net"),
+                "web.de": ("imap.web.de", "smtp.web.de"), "outlook.com": ("outlook.office365.com", "smtp.office365.com"),
+                "icloud.com": ("imap.mail.me.com", "smtp.mail.me.com")}
+
+    def __init__(self, parent, speicher):
+        super().__init__(parent)
+        self.s = speicher
+        self.setWindowTitle("Konto hinzufügen")
+        self.resize(520, 360)
+        f = QFormLayout()
+        self.name, self.adresse, self.kennwort = QLineEdit(), QLineEdit(), QLineEdit()
+        self.imap, self.smtp = QLineEdit(), QLineEdit()
+        self.kennwort.setEchoMode(QLineEdit.EchoMode.Password)
+        self.adresse.setPlaceholderText("du@beispiel.de")
+        self.kennwort.setPlaceholderText("Kennwort oder App-Kennwort")
+        for z, w in (("Name", self.name), ("Adresse", self.adresse), ("Kennwort", self.kennwort), ("IMAP-Server", self.imap), ("SMTP-Server", self.smtp)):
+            f.addRow(z, w)
+        hinweis = QLabel("Das Kennwort landet im Schlüsselbund des Systems, nicht in einer Datei. Bei Gmail, GMX und iCloud brauchst du ein App-Kennwort.")
+        hinweis.setObjectName("klein")
+        hinweis.setWordWrap(True)
+        lay = QVBoxLayout(self)
+        lay.addLayout(f)
+        lay.addWidget(hinweis)
+        lay.addStretch()
+        leiste = QHBoxLayout()
+        leiste.addStretch()
+        ab = QPushButton("Abbrechen")
+        ab.clicked.connect(self.reject)
+        ok = QPushButton("Konto speichern")
+        ok.setObjectName("voll")
+        ok.clicked.connect(self.speichern)
+        leiste.addWidget(ab)
+        leiste.addWidget(ok)
+        lay.addLayout(leiste)
+        self.adresse.textChanged.connect(self.vorschlag)
+
+    def vorschlag(self, text):
+        d = text.split("@")[-1].lower() if "@" in text else ""
+        if d in self.ANBIETER and not self.imap.text():
+            self.imap.setText(self.ANBIETER[d][0])
+            self.smtp.setText(self.ANBIETER[d][1])
+        elif d and not self.imap.text():
+            self.imap.setPlaceholderText(f"imap.{d}")
+            self.smtp.setPlaceholderText(f"smtp.{d}")
+
+    def speichern(self):
+        a, k = self.adresse.text().strip(), self.kennwort.text()
+        imap = self.imap.text().strip() or self.imap.placeholderText()
+        smtp = self.smtp.text().strip() or self.smtp.placeholderText()
+        if "@" not in a or not k or not imap or not smtp:
+            QMessageBox.warning(self, "Konto", "Bitte Adresse, Kennwort und Server ausfüllen.")
+            return
+        try:
+            schluessel.speichern(a, k)
+        except schluessel.SchluesselFehler as e:
+            QMessageBox.warning(self, "Schlüsselbund", str(e))
+            return
+        self.s.konto_einrichten(self.name.text().strip() or a, a, a, imap, smtp)
+        self.accept()
+
+
+class NeueMail(QDialog):
+    def __init__(self, parent, an="", betreff="", text="", demo=True, konto=None):
+        super().__init__(parent)
+        self.konto = konto
+        self.setWindowTitle("Neue Mail")
+        self.resize(640, 520)
+        self.demo = demo
+        form = QFormLayout()
+        self.an, self.betreff = QLineEdit(an), QLineEdit(betreff)
+        form.addRow("An", self.an)
+        form.addRow("Betreff", self.betreff)
+        self.text = QPlainTextEdit(text)
+        lay = QVBoxLayout(self)
+        lay.addLayout(form)
+        lay.addWidget(self.text, 1)
+        leiste = QHBoxLayout()
+        leiste.addStretch()
+        ab = QPushButton("Abbrechen")
+        ab.clicked.connect(self.reject)
+        senden = QPushButton("Senden")
+        senden.setObjectName("voll")
+        senden.clicked.connect(self.senden)
+        leiste.addWidget(ab)
+        leiste.addWidget(senden)
+        lay.addLayout(leiste)
+        self.text.setFocus()
+
+    def senden(self):
+        if not self.an.text().strip() or "@" not in self.an.text():
+            QMessageBox.warning(self, "Senden", "Bitte eine gültige Empfängeradresse eingeben.")
+            return
+        if self.demo or not self.konto or not self.konto["smtp_server"]:
+            QMessageBox.information(self, "Demo", "Im Beispielpostfach wird nichts verschickt.\nMit einem echten Konto geht die Mail über SMTP raus.")
+            return self.accept()
+        k = self.konto
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            kennwort = schluessel.holen(k["adresse"])
+            if not kennwort:
+                raise RuntimeError("Kein Kennwort im Schlüsselbund.")
+            msg = abruf.nachricht_bauen(k["adresse"], self.an.text().strip(), self.betreff.text().strip(), self.text.toPlainText())
+            smtp = abruf.smtp_verbinden(k["smtp_server"], k["benutzer"] or k["adresse"], kennwort, k["smtp_port"] or 465)
+            try:
+                abruf.senden(smtp, msg)
+            finally:
+                smtp.quit()
+        except Exception as e:  # noqa: BLE001
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, "Senden fehlgeschlagen", str(e)[:300])
+            return
+        QApplication.restoreOverrideCursor()
+        self.accept()
+
+
+class Hauptfenster(QMainWindow):
+    def __init__(self, speicher, pfad, demo=False):
+        super().__init__()
+        self.s, self.pfad, self.demo = speicher, pfad, demo
+        self.setWindowTitle(f"Visual Death Mail {VERSION}")
+        self.resize(1360, 820)
+        self.setStyleSheet(STIL)
+        self.konto = (speicher.konten() or [None])[0]
+        self.ordner = None
+        self.modell = ListenModell()
+        self.ki_text = ""
+        grund = QWidget()
+        grund.setObjectName("grund")
+        self.setCentralWidget(grund)
+        wurzel = QHBoxLayout(grund)
+        wurzel.setContentsMargins(0, 0, 0, 0)
+        wurzel.setSpacing(0)
+
+        # Seitenleiste
+        seite = QWidget()
+        seite.setObjectName("seite")
+        seite.setFixedWidth(232)
+        sl = QVBoxLayout(seite)
+        sl.setContentsMargins(0, 14, 0, 12)
+        titel = QLabel(f'<span style="font-size:17px;font-weight:700;color:{BLAU}">Visual Death</span> '
+                       f'<span style="font-size:17px;font-weight:700;color:{ORANGE}">Mail</span>')
+        titel.setContentsMargins(16, 0, 0, 0)
+        sl.addWidget(titel)
+        self.kontoname = QLabel("")
+        self.kontoname.setObjectName("klein")
+        self.kontoname.setContentsMargins(16, 2, 0, 10)
+        sl.addWidget(self.kontoname)
+        neu = QPushButton("＋  Neue Mail")
+        neu.setObjectName("voll")
+        neu.clicked.connect(lambda: self.neue_mail())
+        neu.setContentsMargins(12, 0, 12, 0)
+        box = QHBoxLayout()
+        box.setContentsMargins(14, 0, 14, 8)
+        box.addWidget(neu)
+        sl.addLayout(box)
+        self.ordnerliste = QListWidget()
+        self.ordnerliste.currentRowChanged.connect(self.ordner_gewaehlt)
+        sl.addWidget(self.ordnerliste, 1)
+        ab = QPushButton("⟳  Jetzt abrufen")
+        ab.clicked.connect(self.abrufen)
+        ko = QPushButton("＋  Konto hinzufügen")
+        ko.clicked.connect(self.konto_hinzufuegen)
+        for b_ in (ab, ko):
+            bx = QHBoxLayout()
+            bx.setContentsMargins(14, 0, 14, 6)
+            bx.addWidget(b_)
+            sl.addLayout(bx)
+        kb = QPushButton("✦  KI-Tagesübersicht")
+        kb.setObjectName("blau")
+        kb.clicked.connect(self.ki_starten)
+        box2 = QHBoxLayout()
+        box2.setContentsMargins(14, 0, 14, 0)
+        box2.addWidget(kb)
+        sl.addLayout(box2)
+
+        # Mitte
+        mitte = QWidget()
+        ml = QVBoxLayout(mitte)
+        ml.setContentsMargins(10, 12, 10, 0)
+        self.suche = QLineEdit()
+        self.suche.setPlaceholderText("Suchen: Wörter, Absender, Rechnungsnummern …   (Strg+K)")
+        self.suche.setClearButtonEnabled(True)
+        ml.addWidget(self.suche)
+        self.liste = QListView()
+        self.liste.setModel(self.modell)
+        self.liste.setItemDelegate(Zeile())
+        self.liste.setUniformItemSizes(True)
+        self.liste.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.liste.setMouseTracking(True)
+        self.liste.setVerticalScrollMode(QListView.ScrollMode.ScrollPerPixel)
+        ml.addWidget(self.liste, 1)
+        self.liste.selectionModel().currentChanged.connect(self.mail_gewaehlt)
+
+        # Leser
+        rechts = QWidget()
+        rl = QVBoxLayout(rechts)
+        rl.setContentsMargins(0, 0, 0, 0)
+        leiste = QHBoxLayout()
+        leiste.setContentsMargins(18, 12, 18, 4)
+        self.b_antwort = QPushButton("↩  Antworten")
+        self.b_antwort.clicked.connect(self.antworten)
+        self.b_stern = QPushButton("★  Markieren")
+        self.b_stern.clicked.connect(self.markieren)
+        self.b_ungelesen = QPushButton("●  Ungelesen")
+        self.b_ungelesen.clicked.connect(self.ungelesen)
+        for b in (self.b_antwort, self.b_stern, self.b_ungelesen):
+            b.setEnabled(False)
+            leiste.addWidget(b)
+        leiste.addStretch()
+        rl.addLayout(leiste)
+        self.leser = QTextBrowser()
+        self.leser.setOpenLinks(False)
+        self.leser.anchorClicked.connect(self.link_geklickt)
+        rl.addWidget(self.leser, 1)
+
+        teiler = QSplitter()
+        teiler.addWidget(mitte)
+        teiler.addWidget(rechts)
+        teiler.setSizes([470, 660])
+        teiler.setChildrenCollapsible(False)
+        wurzel.addWidget(seite)
+        wurzel.addWidget(teiler, 1)
+
+        self.statuszeile = QLabel("")
+        self.statusBar().addWidget(self.statuszeile, 1)
+        self.zeitgeber = QTimer(self, singleShot=True, interval=140)
+        self.zeitgeber.timeout.connect(self.suchen)
+        self.suche.textChanged.connect(lambda _: self.zeitgeber.start())
+        QShortcut(QKeySequence("Ctrl+K"), self, self.suche.setFocus)
+        QShortcut(QKeySequence("Ctrl+R"), self, self.abrufen)
+        self.abruf_thread = None
+        self.auto = QTimer(self, interval=120_000)
+        self.auto.timeout.connect(self.abrufen)
+        if not demo:
+            self.auto.start()
+            QTimer.singleShot(400, self.abrufen)
+        QShortcut(QKeySequence("Ctrl+N"), self, lambda: self.neue_mail())
+        self.ordner_laden()
+        self.start_ansicht()
+
+    # ---------- Daten ----------
+    def ordner_laden(self):
+        self.ordnerliste.clear()
+        if not self.konto:
+            return
+        self.kontoname.setText(self.konto["adresse"])
+        for o in self.s.ordner_liste(self.konto["id"]):
+            sym = {"INBOX": "📥", "Gesendet": "📤", "Rechnungen": "🧾"}.get(o["name"], "📁")
+            name = "Posteingang" if o["name"] == "INBOX" else abruf.utf7_dekodieren(o["name"])
+            it = QListWidgetItem(f"{sym}  {name}" + (f"    {o['ungelesen']}" if o["ungelesen"] else ""))
+            it.setData(Qt.ItemDataRole.UserRole, o["id"])
+            if o["ungelesen"]:
+                f = it.font()
+                f.setBold(True)
+                it.setFont(f)
+            self.ordnerliste.addItem(it)
+        if self.ordnerliste.count():
+            self.ordnerliste.setCurrentRow(0)
+
+    def ordner_gewaehlt(self, zeile):
+        if zeile < 0:
+            return
+        self.ordner = self.ordnerliste.item(zeile).data(Qt.ItemDataRole.UserRole)
+        self.suche.clear()
+        t = time.perf_counter()
+        self.modell.setzen(self.s.nachrichten(self.ordner))
+        self.status(f"{len(self.modell.zeilen)} Mails angezeigt · lokal gespeichert · geladen in {(time.perf_counter() - t) * 1000:.0f} ms")
+        self.start_ansicht()
+
+    def suchen(self):
+        text = self.suche.text().strip()
+        if not text:
+            self.modell.setzen(self.s.nachrichten(self.ordner) if self.ordner else [])
+            return self.status("Suche gelöscht")
+        t = time.perf_counter()
+        treffer = self.s.suchen(text, self.konto["id"] if self.konto else None)
+        self.modell.setzen(treffer)
+        self.status(f"{len(treffer)} Treffer in allen Ordnern · {(time.perf_counter() - t) * 1000:.1f} ms · ohne Netz")
+
+    def status(self, t):
+        self.statuszeile.setText(t)
+
+    def aktuelle(self):
+        i = self.liste.currentIndex()
+        return self.modell.zeilen[i.row()] if i.isValid() else None
+
+    # ---------- Leser ----------
+    def kopf(self, titel, unter=""):
+        return (f'<body style="background:#1a1c22;color:#e7e8ec;margin:0"><div style="margin:8px 22px 0 22px">'
+                f'<div style="font-size:21px;font-weight:600;color:#e7e8ec">{titel}</div>{unter}</div>')
+
+    def start_ansicht(self):
+        z = ""
+        if self.ki_text:
+            import re
+            inhalt = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", html.escape(self.ki_text)).replace("\n", "<br>")
+            z = (f'<table width="100%" cellpadding="16" cellspacing="0" style="margin-top:16px"><tr><td bgcolor="#252833" style="border:1px solid #383b47">'
+                 f'<div style="color:{BLAU};font-weight:600">✦ Tagesübersicht</div><div style="margin-top:8px;line-height:1.55">{inhalt}</div></td></tr></table>')
+        z = f'<div style="margin:0 22px">{z}</div>' if z else ""
+        n = sum(1 for _ in self.modell.zeilen)
+        self.leser.setHtml(self.kopf("Willkommen zurück", f'<div style="color:#9a9eab;margin-top:6px">{n} Mails in dieser Ansicht. '
+                                     f'Wähle links eine Mail oder suche mit Strg+K. Mit „KI-Tagesübersicht“ fasst der Assistent den Tag zusammen.</div>') + z + "</body>")
+
+    def mail_gewaehlt(self, aktuell, _alt):
+        if not aktuell.isValid():
+            return
+        z = self.modell.zeilen[aktuell.row()]
+        n = self.s.nachricht(z["id"])
+        if not n["gelesen"]:
+            self.s.lesen_setzen(n["id"], True)
+        for b in (self.b_antwort, self.b_stern, self.b_ungelesen):
+            b.setEnabled(True)
+        warn = ""
+        if n["tracker"]:
+            warn = ('<div style="margin:12px 22px 0 22px;padding:8px 14px;background:#3f2a12;border-radius:8px;color:#f5a623">'
+                    '🛡 Dieser Absender wollte mit einem Tracking-Pixel prüfen, ob du die Mail öffnest. Es wurde nichts geladen.</div>')
+        anh = ""
+        if n["anhaenge"]:
+            anh = '<div style="margin-top:8px">' + " ".join(
+                f'<span style="background:#252833;border:1px solid #383b47;padding:3px 9px">📎 {html.escape(a)}</span>' for a in n["anhaenge"].split("\n")) + "</div>"
+        d = datetime.fromtimestamp(n["datum"]).strftime("%A, %d. %B %Y, %H:%M") if n["datum"] else ""
+        unter = (f'<div style="margin-top:10px;color:#9a9eab"><b style="color:{ORANGE}">{html.escape(n["von"] or "")}</b> '
+                 f'&lt;{html.escape(n["von_adresse"] or "")}&gt;<br>an {html.escape(n["an"] or "")} · {d}</div>{anh}')
+        text = html.escape(n["text"] or "(kein Text)")
+        text = self.links(text)
+        self.leser.setHtml(self.kopf(html.escape(n["betreff"] or ""), unter) + warn +
+                           f'<div style="margin:14px 22px 30px 22px;line-height:1.6;white-space:pre-wrap">{text}</div></body>')
+        self.ordner_titel_aktualisieren()
+
+    @staticmethod
+    def links(text: str) -> str:
+        import re
+        return re.sub(r"(https?://[^\s<>()]+)", rf'<a style="color:{BLAU}" href="\1">\1</a>', text)
+
+    def link_geklickt(self, url: QUrl):
+        ziel = url.toString()
+        if QMessageBox.question(self, "Link öffnen?", f"Dieser Link führt zu:\n\n{ziel}\n\nWirklich im Browser öffnen?") == QMessageBox.StandardButton.Yes:
+            QDesktopServices.openUrl(url)
+
+    def ordner_titel_aktualisieren(self):
+        zeile = self.ordnerliste.currentRow()
+        if zeile < 0 or not self.konto:
+            return
+        for o in self.s.ordner_liste(self.konto["id"]):
+            if o["id"] == self.ordner:
+                sym = {"INBOX": "📥", "Gesendet": "📤", "Rechnungen": "🧾"}.get(o["name"], "📁")
+                name = "Posteingang" if o["name"] == "INBOX" else abruf.utf7_dekodieren(o["name"])
+                it = self.ordnerliste.item(zeile)
+                it.setText(f"{sym}  {name}" + (f"    {o['ungelesen']}" if o["ungelesen"] else ""))
+
+    # ---------- Aktionen ----------
+    def antworten(self):
+        z = self.aktuelle()
+        if z:
+            e = mailleser.antwort_entwurf(self.s.nachricht(z["id"]))
+            self.neue_mail(e["an"], e["betreff"], e["text"])
+
+    def neue_mail(self, an="", betreff="", text=""):
+        NeueMail(self, an, betreff, text, demo=self.demo, konto=self.konto).exec()
+
+    def markieren(self):
+        z = self.aktuelle()
+        if z:
+            n = self.s.nachricht(z["id"])
+            self.s.markieren(n["id"], not n["markiert"])
+            self.status("Markiert" if not n["markiert"] else "Markierung entfernt")
+
+    def ungelesen(self):
+        z = self.aktuelle()
+        if z:
+            self.s.lesen_setzen(z["id"], False)
+            self.ordner_titel_aktualisieren()
+            self.status("Als ungelesen markiert")
+
+    def konto_hinzufuegen(self):
+        if KontoDialog(self, self.s).exec():
+            self.konto = self.s.konten()[-1] if not self.konto or self.demo else self.konto
+            self.demo = False
+            self.ordner_laden()
+            self.auto.start()
+            self.abrufen()
+
+    def abrufen(self):
+        if self.demo or not self.konto or not self.konto["imap_server"] or (self.abruf_thread and self.abruf_thread.isRunning()):
+            return
+        self.abruf_thread = AbrufThread(self.pfad, self.konto["id"])
+        self.abruf_thread.stand.connect(self.status)
+        self.abruf_thread.fertig.connect(self.abruf_fertig)
+        self.abruf_thread.start()
+        self.status("Abruf läuft …")
+
+    def abruf_fertig(self, neu, fehler):
+        if neu < 0:
+            return self.status(f"Abruf fehlgeschlagen: {fehler}")
+        self.status(f"Abruf fertig: {neu} neue Mails" if neu else "Abruf fertig: nichts Neues")
+        if neu:
+            alt, ordner = self.ordnerliste.currentRow(), self.ordner
+            self.ordner_laden()
+            self.ordnerliste.setCurrentRow(alt if alt >= 0 else 0)
+
+    def ki_starten(self):
+        self.status("✦ Der Assistent liest den Tag …")
+        self.ki_thread = KiThread(self.pfad, "claude-code")
+        self.ki_thread.fertig.connect(self.ki_fertig)
+        self.ki_thread.start()
+
+    def ki_fertig(self, text, quelle):
+        self.ki_text = f"{text}\n\n— {quelle}"
+        self.status(f"Tagesübersicht fertig ({quelle})")
+        self.liste.clearSelection()
+        self.start_ansicht()
+
+
+def starten(speicher, pfad, demo=False, aufnahme=None):
+    app = QApplication.instance() or QApplication([])
+    f = Hauptfenster(speicher, pfad, demo)
+    if aufnahme:  # Bildschirmfoto für die Doku, ohne Fenster auf dem Schirm
+        f.show()
+        app.processEvents()
+        for _ in range(3):
+            app.processEvents()
+        if aufnahme[1] == "mail":
+            f.liste.setCurrentIndex(f.modell.index(0))
+        elif aufnahme[1] == "suche":
+            f.suche.setText("rechnung")
+            f.zeitgeber.stop()
+            f.suchen()
+            f.liste.setCurrentIndex(f.modell.index(0))
+        elif aufnahme[1] == "ki":
+            f.ki_fertig(ki.einfache_uebersicht(speicher.heute(int(time.time()) - 86400)), "Beispiel")
+        app.processEvents()
+        f.grab().save(aufnahme[0])
+        return 0
+    f.show()
+    return app.exec()
