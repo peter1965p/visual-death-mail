@@ -143,6 +143,7 @@ class KiThread(QThread):
 class AbrufThread(QThread):
     """Holt neue Mails aller Ordner aller Konten im Hintergrund; hat eine eigene Datenbankverbindung."""
     stand = pyqtSignal(str)
+    neues = pyqtSignal()
     fertig = pyqtSignal(int, str)
 
     def __init__(self, pfad, konto_ids):
@@ -173,9 +174,12 @@ class AbrufThread(QThread):
             imap = abruf.imap_verbinden(k["imap_server"], k["benutzer"] or k["adresse"], kennwort, port=k["imap_port"] or 993)
         neu = 0
         try:
-            for name in abruf.ordner_namen(imap):
+            for name in abruf.ordner_reihenfolge(abruf.ordner_namen(imap)):
                 self.stand.emit(f"Abruf {k['adresse']}: {abruf.utf7_dekodieren(name)} …")
-                neu += abruf.neue_holen(imap, s, k["id"], name, s.ordner_id(k["id"], name))
+                oid = s.ordner_id(k["id"], name)
+                neu += abruf.neue_holen(imap, s, k["id"], name, oid, fortschritt=lambda n, v, a=k["adresse"], o=name:
+                                        (self.stand.emit(f"Abruf {a}: {abruf.utf7_dekodieren(o)} {n} von {v}"), self.neues.emit()))
+                self.neues.emit()
         finally:
             try:
                 imap.logout()
@@ -619,6 +623,8 @@ class Hauptfenster(QMainWindow):
         QShortcut(QKeySequence("Ctrl+K"), self, self.suche.setFocus)
         QShortcut(QKeySequence("Ctrl+R"), self, self.abrufen)
         self.abruf_thread = None
+        self.auffrisch_zeit = QTimer(self, singleShot=True, interval=1500)
+        self.auffrisch_zeit.timeout.connect(self.auffrischen)
         self.auto = QTimer(self, interval=120_000)
         self.auto.timeout.connect(self.abrufen)
         if not demo:
@@ -646,22 +652,58 @@ class Hauptfenster(QMainWindow):
         self.konto = next((k for k in self.s.konten() if k["id"] == self.kontowahl.currentData()), None)
         self.ordner_laden()
 
-    def ordner_laden(self):
+    def _ordner_fuellen(self, waehle=None):
+        """Baut die Ordnerliste neu auf; `waehle` ist die Ordner-ID, die markiert bleiben soll (sonst der Posteingang)."""
+        self.ordnerliste.blockSignals(True)
         self.ordnerliste.clear()
+        zeile = 0
+        if self.konto:
+            for n, o in enumerate(self.s.ordner_liste(self.konto["id"])):
+                sym = {"INBOX": "📥", "Gesendet": "📤", "Rechnungen": "🧾"}.get(o["name"], "📁")
+                name = "Posteingang" if o["name"] == "INBOX" else abruf.utf7_dekodieren(o["name"])
+                it = QListWidgetItem(f"{sym}  {name}" + (f"    {o['ungelesen']}" if o["ungelesen"] else ""))
+                it.setData(Qt.ItemDataRole.UserRole, o["id"])
+                if o["ungelesen"]:
+                    f = it.font()
+                    f.setBold(True)
+                    it.setFont(f)
+                self.ordnerliste.addItem(it)
+                if waehle is not None and o["id"] == waehle:
+                    zeile = n
+        self.ordnerliste.setCurrentRow(zeile if self.ordnerliste.count() else -1)
+        self.ordnerliste.blockSignals(False)
+
+    def ordner_laden(self):
+        self._ordner_fuellen()
+        if self.ordnerliste.count():
+            self.ordner_gewaehlt(self.ordnerliste.currentRow())
+
+    def auffrischen_planen(self):
+        if not self.auffrisch_zeit.isActive():
+            self.auffrisch_zeit.start()
+
+    def auffrischen(self):
+        """Wird während des Abrufs alle 1,5 Sekunden aufgerufen: Zähler und Liste wachsen mit, Auswahl und Suche bleiben."""
         if not self.konto:
             return
-        for o in self.s.ordner_liste(self.konto["id"]):
-            sym = {"INBOX": "📥", "Gesendet": "📤", "Rechnungen": "🧾"}.get(o["name"], "📁")
-            name = "Posteingang" if o["name"] == "INBOX" else abruf.utf7_dekodieren(o["name"])
-            it = QListWidgetItem(f"{sym}  {name}" + (f"    {o['ungelesen']}" if o["ungelesen"] else ""))
-            it.setData(Qt.ItemDataRole.UserRole, o["id"])
-            if o["ungelesen"]:
-                f = it.font()
-                f.setBold(True)
-                it.setFont(f)
-            self.ordnerliste.addItem(it)
-        if self.ordnerliste.count():
-            self.ordnerliste.setCurrentRow(0)
+        z = self.aktuelle()
+        gewaehlt_id = z["id"] if z else None
+        self._ordner_fuellen(self.ordner)
+        if self.ordnerliste.count() and self.ordner is None:
+            return self.ordner_laden()
+        if self.suche.text().strip() or self.ordner is None:
+            return
+        self.modell.setzen(self.s.nachrichten(self.ordner))
+        if gewaehlt_id is not None:
+            for r, zeile in enumerate(self.modell.zeilen):
+                if zeile["id"] == gewaehlt_id:
+                    self.liste.blockSignals(True)
+                    self.liste.selectionModel().blockSignals(True)
+                    self.liste.setCurrentIndex(self.modell.index(r))
+                    self.liste.selectionModel().blockSignals(False)
+                    self.liste.blockSignals(False)
+                    break
+        self.status(self.statuszeile.text())
 
     def ordner_gewaehlt(self, zeile):
         if zeile < 0:
@@ -794,6 +836,7 @@ class Hauptfenster(QMainWindow):
             return
         self.abruf_thread = AbrufThread(self.pfad, ids)
         self.abruf_thread.stand.connect(self.status)
+        self.abruf_thread.neues.connect(self.auffrischen_planen)
         self.abruf_thread.fertig.connect(self.abruf_fertig)
         self.abruf_thread.start()
         self.status("Abruf läuft …")
@@ -802,10 +845,7 @@ class Hauptfenster(QMainWindow):
         if neu < 0:
             return self.status(f"Abruf fehlgeschlagen: {fehler}")
         self.status((f"Abruf fertig: {neu} neue Mails" if neu else "Abruf fertig: nichts Neues") + (f" · Probleme: {fehler}" if fehler else ""))
-        if neu:
-            alt = self.ordnerliste.currentRow()
-            self.ordner_laden()
-            self.ordnerliste.setCurrentRow(alt if alt >= 0 else 0)
+        self.auffrischen()
 
     def ki_starten(self):
         self.status("✦ Der Assistent liest den Tag …")
