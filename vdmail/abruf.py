@@ -45,8 +45,23 @@ def ordner_namen(imap) -> list[str]:
     return namen
 
 
-def neue_holen(imap, speicher, konto: int, ordner_name: str, ordner: int, grenze: int = 300, fortschritt=lambda n, von: None) -> int:
-    """Holt alle Mails mit höherer UID als die zuletzt gespeicherte (höchstens `grenze` der neuesten). Gibt die Zahl der neuen Mails zurück."""
+def ordner_reihenfolge(namen: list[str]) -> list[str]:
+    """Posteingang zuerst, dann Gesendetes und Entwürfe, Spam und Papierkorb ganz zuletzt."""
+    def rang(n):
+        k = n.lower()
+        if k == "inbox":
+            return 0
+        if any(w in k for w in ("junk", "spam", "trash", "papierkorb", "deleted", "gelöscht", "geloescht")):
+            return 3
+        if any(w in k for w in ("sent", "gesendet", "draft", "entw")):
+            return 1
+        return 2
+    return sorted(namen, key=lambda n: (rang(n), n.lower()))
+
+
+def neue_holen(imap, speicher, konto: int, ordner_name: str, ordner: int, grenze: int = 300, fortschritt=lambda n, von: None, charge: int = 10) -> int:
+    """Holt alle Mails mit höherer UID als die zuletzt gespeicherte (höchstens `grenze` der neuesten), je `charge` Mails in einer
+    Anfrage. Gibt die Zahl der neuen Mails zurück; nach jeder Charge steht alles in der Datenbank."""
     typ, _ = imap.select('"' + ordner_name.replace("\\", "\\\\").replace('"', '\\"') + '"', readonly=True)
     if typ != "OK":
         return 0
@@ -55,20 +70,22 @@ def neue_holen(imap, speicher, konto: int, ordner_name: str, ordner: int, grenze
     uids = sorted(int(u) for u in (daten[0] or b"").split() if int(u) > letzte)
     uids = uids[-grenze:]
     neu = 0
-    for i, uid in enumerate(uids, 1):
-        typ, teile = imap.uid("FETCH", str(uid), "(FLAGS BODY.PEEK[])")
-        if typ != "OK" or not teile or not isinstance(teile[0], tuple):
+    for start in range(0, len(uids), charge):
+        gruppe = uids[start:start + charge]
+        typ, teile = imap.uid("FETCH", ",".join(map(str, gruppe)), "(UID FLAGS BODY.PEEK[])")
+        if typ != "OK":
             continue
-        kopf, roh = teile[0]
-        if len(roh) > MAX_MAILGROESSE:
-            continue
-        gelesen = b"\\Seen" in kopf
-        if speicher.speichern(konto, ordner, uid, mailleser.lesen(roh), gelesen):
-            neu += 1
-        if i % 20 == 0:
-            speicher.fertig()
-        fortschritt(i, len(uids))
-    speicher.fertig()
+        for teil in teile or []:
+            if not isinstance(teil, tuple):
+                continue
+            kopf, roh = teil
+            m = re.search(rb"UID (\d+)", kopf)
+            if not m or len(roh) > MAX_MAILGROESSE:
+                continue
+            if speicher.speichern(konto, ordner, int(m.group(1)), mailleser.lesen(roh), b"\\Seen" in kopf):
+                neu += 1
+        speicher.fertig()
+        fortschritt(min(start + charge, len(uids)), len(uids))
     return neu
 
 

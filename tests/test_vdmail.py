@@ -85,9 +85,9 @@ class SpeicherTests(unittest.TestCase):
 
 
 class FalschesImap:
-    """Zwei Mails auf dem Server; merkt sich, was angefordert wurde."""
+    """Mails auf dem Server; merkt sich, welche Anfragen kamen."""
     def __init__(self, mails):
-        self.mails, self.abgerufen = mails, []
+        self.mails, self.anfragen = mails, []
 
     def select(self, name, readonly=False):
         return "OK", [b"2"]
@@ -98,9 +98,12 @@ class FalschesImap:
     def uid(self, befehl, *a):
         if befehl == "SEARCH":
             return "OK", [b" ".join(str(u).encode() for u in self.mails)]
-        uid = int(a[0])
-        self.abgerufen.append(uid)
-        return "OK", [(b"1 (UID %d FLAGS (\\Seen) BODY[] {10}" % uid, self.mails[uid]), b")"]
+        uids = [int(u) for u in a[0].split(",")]
+        self.anfragen.append(uids)
+        teile = []
+        for u in uids:
+            teile += [(b"%d (UID %d FLAGS (\\Seen) BODY[] {10}" % (u, u), self.mails[u]), b")"]
+        return "OK", teile
 
 
 class AbrufTests(unittest.TestCase):
@@ -122,7 +125,21 @@ class AbrufTests(unittest.TestCase):
         self.assertEqual(s.nachrichten(o)[0]["gelesen"], 1)  # \Seen vom Server übernommen
         imap2 = FalschesImap({1: HTML_MAIL, 2: HTML_MAIL, 3: HTML_MAIL.replace(b"<a@b>", b"<e@f>")})
         self.assertEqual(abruf.neue_holen(imap2, s, k, "INBOX", o), 1)
-        self.assertEqual(imap2.abgerufen, [3])
+        self.assertEqual(imap2.anfragen, [[3]])
+
+    def test_mehrere_mails_je_anfrage_und_fortschritt(self):
+        s = Speicher(":memory:")
+        k = s.konto_anlegen("a", "a@b.de")
+        o = s.ordner_id(k, "INBOX")
+        mails = {u: HTML_MAIL.replace(b"<a@b>", b"<m%d@x>" % u) for u in range(1, 26)}
+        imap, stand = FalschesImap(mails), []
+        self.assertEqual(abruf.neue_holen(imap, s, k, "INBOX", o, fortschritt=lambda n, v: stand.append((n, v))), 25)
+        self.assertEqual([len(a) for a in imap.anfragen], [10, 10, 5])
+        self.assertEqual(stand, [(10, 25), (20, 25), (25, 25)])
+
+    def test_posteingang_zuerst_spam_zuletzt(self):
+        self.assertEqual(abruf.ordner_reihenfolge(["INBOX.Junk", "INBOX.Sent", "Archiv", "INBOX", "INBOX.Trash", "INBOX.Drafts"]),
+                         ["INBOX", "INBOX.Drafts", "INBOX.Sent", "Archiv", "INBOX.Junk", "INBOX.Trash"])
 
     def test_senden_lehnt_einschleusung_ab(self):
         with self.assertRaises(ValueError):
