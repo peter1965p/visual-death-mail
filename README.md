@@ -13,8 +13,16 @@ die Volltextsuche (FTS5) braucht kein Netz und antwortet in Millisekunden.
   werden erkannt und gemeldet (🛡), geladen wird nichts. Links öffnen erst nach einer Rückfrage mit der echten Adresse.
 - **KI-Tagesübersicht:** fasst den Tag zusammen (wichtig heute, kann warten). Läuft über dein **Claude-Code-Abo** oder lokal über **Ollama**,
   nie über einen API-Schlüssel. Ohne KI gibt es eine einfache Übersicht aus den Zahlen.
-- **Konten per IMAP und SMTP** (Gmail, GMX, web.de, iCloud, Outlook oder eigener Server), das Kennwort liegt im **Schlüsselbund** des Systems
+- **Konten per IMAP und SMTP** (GMX, web.de, iCloud, Outlook oder eigener Server), das Kennwort liegt im **Schlüsselbund** des Systems
   (`secret-tool`), nie in einer Datei. Abruf im Hintergrund alle 2 Minuten und mit Strg+R.
+- **Mit Google anmelden** (OAuth 2.0 mit PKCE, ohne App-Kennwort): Der Browser öffnet die Google-Seite, die Antwort kommt an eine Adresse
+  auf `127.0.0.1` zurück. Das Programm sieht nie dein Google-Kennwort, nur ein Erneuerungs-Token (Schlüsselbund) und kurzlebige
+  Zugriffs-Token für IMAP und SMTP (XOAUTH2). Dafür braucht es **einmal einen eigenen OAuth-Client** (Typ „Desktop-App") aus deinem
+  Google-Cloud-Projekt; Client-ID und Geheimnis trägt man im Dialog ein, sie landen im Schlüsselbund. Bei einer privaten App im Status
+  „Testen" läuft das Token nach 7 Tagen ab; eine interne Workspace-App oder eine veröffentlichte App hat dieses Limit nicht.
+- **Konten aus Thunderbird übernehmen:** liest Server, Ports und Verschlüsselung aus `prefs.js` und, bei Konten mit Kennwort, die dort
+  gespeicherten Kennwörter über NSS (auf einer Kopie, nur ohne Hauptkennwort; Thunderbird bleibt unverändert). Der Google-Zugang von
+  Thunderbird wird bewusst **nicht** benutzt, denn er gehört Thunderbirds eigenem OAuth-Client.
 - **Antworten und Senden** über SMTP, mit Schutz vor Einschleusung in Kopfzeilen.
 
 ## Starten
@@ -34,7 +42,8 @@ python3 -m unittest discover -s tests
 
 ## Noch nicht gebaut
 
-- Anmeldung mit Google und Microsoft über OAuth (bisher App-Kennwort)
+- Anmeldung mit Microsoft über OAuth
+- STARTTLS-Verbindungen (bisher nur TLS von Anfang an, Port 993 und 465)
 - Ein Posteingang für Teams, Telegram und Slack
 - Kalender, Termine aus Mails, Personenansicht
 - Anhänge speichern und Entwürfe, Unterordner, Konversationen

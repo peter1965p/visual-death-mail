@@ -51,8 +51,9 @@ class Speicher:
         self.db.commit()
         return self.db.execute("select id from konten where adresse=?", (adresse,)).fetchone()[0]
 
-    def konto_einrichten(self, name, adresse, benutzer, imap_server, smtp_server, imap_port=993, smtp_port=465) -> int:
-        kid = self.konto_anlegen(name, adresse)
+    def konto_einrichten(self, name, adresse, benutzer, imap_server, smtp_server, imap_port=993, smtp_port=465, art="imap") -> int:
+        kid = self.konto_anlegen(name, adresse, art)
+        self.db.execute("update konten set art=? where id=?", (art, kid))
         self.db.execute("update konten set benutzer=?, imap_server=?, imap_port=?, smtp_server=?, smtp_port=? where id=?",
                         (benutzer, imap_server, imap_port, smtp_server, smtp_port, kid))
         self.db.commit()
