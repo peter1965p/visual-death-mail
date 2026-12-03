@@ -110,12 +110,34 @@ class Speicher:
         self.db.execute("update nachrichten set markiert=? where id=?", (int(wert), nid))
         self.db.commit()
 
+    ALLE = {"inbox": ("o.name = 'INBOX'", "Posteingang"), "ungelesen": ("n.gelesen = 0", "Ungelesen"),
+            "markiert": ("n.markiert = 1", "Markiert"),
+            "gesendet": ("(lower(o.name) like '%gesendet%' or lower(o.name) like '%sent%')", "Gesendet")}
+    _SPALTEN = ("n.id, n.von, n.von_adresse, n.betreff, n.datum, n.gelesen, n.markiert, n.anhaenge != '' as anhang, n.tracker, "
+                "k.adresse as konto_name, ")
+
+    def sammel(self, art: str, grenze: int = 500, ab: int = 0):
+        """Gemeinsame Ansicht über alle Konten (art: inbox, ungelesen, markiert, gesendet), neueste zuerst."""
+        bed = self.ALLE[art][0]
+        return self.db.execute(
+            f"select {self._SPALTEN}substr(n.text, 1, 160) as vorschau from nachrichten n join ordner o on o.id = n.ordner "
+            f"join konten k on k.id = n.konto where {bed} order by n.datum desc limit ? offset ?", (grenze, ab)).fetchall()
+
+    def sammel_zaehler(self):
+        """Ungelesen und Gesamtzahl je gemeinsamer Ansicht."""
+        aus = {}
+        for art, (bed, _) in self.ALLE.items():
+            aus[art] = tuple(self.db.execute(
+                f"select count(*), coalesce(sum(1 - n.gelesen), 0) from nachrichten n join ordner o on o.id = n.ordner where {bed}").fetchone())
+        return aus
+
     def suchen(self, eingabe: str, konto: int | None = None, grenze: int = 300):
         ausdruck = suchausdruck(eingabe)
         if not ausdruck:
             return []
         sql = ("select n.id, n.von, n.von_adresse, n.betreff, n.datum, n.gelesen, n.markiert, n.anhaenge != '' as anhang, n.tracker, "
-               "snippet(suche, 2, '[', ']', ' … ', 12) as vorschau from suche join nachrichten n on n.id = suche.rowid where suche match ?")
+               "k.adresse as konto_name, snippet(suche, 2, '[', ']', ' … ', 12) as vorschau from suche join nachrichten n on n.id = suche.rowid "
+               "join konten k on k.id = n.konto where suche match ?")
         arg = [ausdruck]
         if konto:
             sql += " and n.konto = ?"

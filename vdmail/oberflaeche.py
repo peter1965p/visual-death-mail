@@ -180,6 +180,16 @@ class Zeile(QStyledItemDelegate):
         p.drawText(QRect(x, r.top() + 29, breite, 20), Qt.AlignmentFlag.AlignVCenter,
                    QFontMetrics(p.font()).elidedText((z["betreff"] or "") + icons, Qt.TextElideMode.ElideRight, breite))
         p.setFont(normal)
+        kn = z["konto_name"] if "konto_name" in z.keys() else None
+        if kn:  # in der gemeinsamen Ansicht: aus welchem Konto die Mail kommt
+            tag = kn.split("@")[-1]
+            tw = QFontMetrics(normal).horizontalAdvance(tag) + 12
+            p.setBrush(QColor("#1f3350"))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.drawRoundedRect(QRect(r.right() - tw - 8, r.top() + 49, tw, 17), 6, 6)
+            p.setPen(QColor("#6fa8ff"))
+            p.drawText(QRect(r.right() - tw - 8, r.top() + 49, tw, 17), Qt.AlignmentFlag.AlignCenter, tag)
+            breite -= tw + 10
         p.setPen(QColor("#7d8190"))
         vorschau = " ".join((z["vorschau"] or "").split())
         p.drawText(QRect(x, r.top() + 49, breite, 18), Qt.AlignmentFlag.AlignVCenter,
@@ -575,6 +585,9 @@ class Hauptfenster(QMainWindow):
         self.resize(1360, 820)
         self.setStyleSheet(STIL)
         self.konto = (speicher.konten() or [None])[0]
+        self.alle = len(speicher.konten()) > 1  # gemeinsamer Posteingang ist die Startansicht, sobald es mehrere Konten gibt
+        if self.alle:
+            self.konto = None
         self.ordner = None
         self.modell = ListenModell()
         self.ki_text = ""
@@ -602,7 +615,7 @@ class Hauptfenster(QMainWindow):
         sl.addWidget(self.kontowahl)
         neu = QPushButton("＋  Neue Mail")
         neu.setObjectName("voll")
-        neu.clicked.connect(lambda: self.neue_mail())
+        neu.clicked.connect(lambda _=False: self.neue_mail())
         neu.setContentsMargins(12, 0, 12, 0)
         box = QHBoxLayout()
         box.setContentsMargins(14, 0, 14, 8)
@@ -695,30 +708,58 @@ class Hauptfenster(QMainWindow):
         self.konten_laden()
         self.ordner_laden()
         self.start_ansicht()
-        if not demo and not self.konto:  # erster Start: gleich beim Konto anfangen
+        if not demo and not self.s.konten():  # erster Start: gleich beim Konto anfangen
             QTimer.singleShot(300, self.konto_hinzufuegen)
 
     # ---------- Daten ----------
     def konten_laden(self, waehle=None):
         self.kontowahl.blockSignals(True)
         self.kontowahl.clear()
+        if len(self.s.konten()) > 1:
+            self.kontowahl.addItem("✦  Alle Konten", 0)
         for k in self.s.konten():
             self.kontowahl.addItem(k["adresse"], k["id"])
-        i = self.kontowahl.findData(waehle if waehle else (self.konto["id"] if self.konto else -1))
+        if waehle:
+            i = self.kontowahl.findData(waehle)
+        elif self.alle or (self.konto is None and len(self.s.konten()) > 1):
+            i = 0
+        else:
+            i = self.kontowahl.findData(self.konto["id"] if self.konto else -1)
         self.kontowahl.setCurrentIndex(max(0, i))
         self.kontowahl.blockSignals(False)
-        self.konto = next((k for k in self.s.konten() if k["id"] == self.kontowahl.currentData()), None)
+        self.alle = self.kontowahl.currentData() == 0
+        self.konto = None if self.alle else next((k for k in self.s.konten() if k["id"] == self.kontowahl.currentData()), None)
 
     def konto_gewaehlt(self, _):
-        self.konto = next((k for k in self.s.konten() if k["id"] == self.kontowahl.currentData()), None)
+        self.alle = self.kontowahl.currentData() == 0
+        self.ordner = None
+        self.konto = None if self.alle else next((k for k in self.s.konten() if k["id"] == self.kontowahl.currentData()), None)
         self.ordner_laden()
+
+    def _nachrichten(self, ordner):
+        """Mails der Ansicht: ein Ordner eines Kontos oder eine gemeinsame Ansicht über alle Konten."""
+        if isinstance(ordner, str):
+            return self.s.sammel(ordner)
+        return self.s.nachrichten(ordner)
 
     def _ordner_fuellen(self, waehle=None):
         """Baut die Ordnerliste neu auf; `waehle` ist die Ordner-ID, die markiert bleiben soll (sonst der Posteingang)."""
         self.ordnerliste.blockSignals(True)
         self.ordnerliste.clear()
         zeile = 0
-        if self.konto:
+        if self.alle:
+            sym = {"inbox": "📥", "ungelesen": "●", "markiert": "★", "gesendet": "📤"}
+            for n, (art, (gesamt, ungel)) in enumerate(self.s.sammel_zaehler().items()):
+                it = QListWidgetItem(f"{sym[art]}  {self.s.ALLE[art][1]}" + (f"    {ungel}" if ungel and art != "gesendet" else ""))
+                it.setData(Qt.ItemDataRole.UserRole, art)
+                if ungel and art != "gesendet":
+                    f = it.font()
+                    f.setBold(True)
+                    it.setFont(f)
+                self.ordnerliste.addItem(it)
+                if waehle is not None and art == waehle:
+                    zeile = n
+        elif self.konto:
             for n, o in enumerate(self.s.ordner_liste(self.konto["id"])):
                 sym = {"INBOX": "📥", "Gesendet": "📤", "Rechnungen": "🧾"}.get(o["name"], "📁")
                 name = "Posteingang" if o["name"] == "INBOX" else abruf.utf7_dekodieren(o["name"])
@@ -745,7 +786,7 @@ class Hauptfenster(QMainWindow):
 
     def auffrischen(self):
         """Wird während des Abrufs alle 1,5 Sekunden aufgerufen: Zähler und Liste wachsen mit, Auswahl und Suche bleiben."""
-        if not self.konto:
+        if not self.konto and not self.alle:
             return
         z = self.aktuelle()
         gewaehlt_id = z["id"] if z else None
@@ -754,7 +795,7 @@ class Hauptfenster(QMainWindow):
             return self.ordner_laden()
         if self.suche.text().strip() or self.ordner is None:
             return
-        self.modell.setzen(self.s.nachrichten(self.ordner))
+        self.modell.setzen(self._nachrichten(self.ordner))
         if gewaehlt_id is not None:
             for r, zeile in enumerate(self.modell.zeilen):
                 if zeile["id"] == gewaehlt_id:
@@ -772,19 +813,19 @@ class Hauptfenster(QMainWindow):
         self.ordner = self.ordnerliste.item(zeile).data(Qt.ItemDataRole.UserRole)
         self.suche.clear()
         t = time.perf_counter()
-        self.modell.setzen(self.s.nachrichten(self.ordner))
+        self.modell.setzen(self._nachrichten(self.ordner))
         self.status(f"{len(self.modell.zeilen)} Mails angezeigt · lokal gespeichert · geladen in {(time.perf_counter() - t) * 1000:.0f} ms")
         self.start_ansicht()
 
     def suchen(self):
         text = self.suche.text().strip()
         if not text:
-            self.modell.setzen(self.s.nachrichten(self.ordner) if self.ordner else [])
+            self.modell.setzen(self._nachrichten(self.ordner) if self.ordner else [])
             return self.status("Suche gelöscht")
         t = time.perf_counter()
-        treffer = self.s.suchen(text, self.konto["id"] if self.konto else None)
+        treffer = self.s.suchen(text, None if self.alle or not self.konto else self.konto["id"])
         self.modell.setzen(treffer)
-        self.status(f"{len(treffer)} Treffer in allen Ordnern · {(time.perf_counter() - t) * 1000:.1f} ms · ohne Netz")
+        self.status(f"{len(treffer)} Treffer in {"allen Konten" if self.alle else "allen Ordnern"} · {(time.perf_counter() - t) * 1000:.1f} ms · ohne Netz")
 
     def status(self, t):
         self.statuszeile.setText(t)
@@ -808,7 +849,7 @@ class Hauptfenster(QMainWindow):
         z = f'<div style="margin:0 22px">{z}</div>' if z else ""
         n = sum(1 for _ in self.modell.zeilen)
         self.leser.setHtml(self.kopf("Willkommen zurück", f'<div style="color:#9a9eab;margin-top:6px">{n} Mails in dieser Ansicht. '
-                                     f'Wähle links eine Mail oder suche mit Strg+K. Mit „KI-Tagesübersicht“ fasst der Assistent den Tag zusammen.</div>') + z + "</body>")
+                                     f'{"Gemeinsame Ansicht über alle Konten. " if self.alle else ""}Wähle links eine Mail oder suche mit Strg+K. Mit „KI-Tagesübersicht“ fasst der Assistent den Tag zusammen.</div>') + z + "</body>")
 
     def mail_gewaehlt(self, aktuell, _alt):
         if not aktuell.isValid():
@@ -848,6 +889,8 @@ class Hauptfenster(QMainWindow):
 
     def ordner_titel_aktualisieren(self):
         zeile = self.ordnerliste.currentRow()
+        if self.alle:
+            return self._ordner_fuellen(self.ordner)
         if zeile < 0 or not self.konto:
             return
         for o in self.s.ordner_liste(self.konto["id"]):
@@ -861,11 +904,14 @@ class Hauptfenster(QMainWindow):
     def antworten(self):
         z = self.aktuelle()
         if z:
-            e = mailleser.antwort_entwurf(self.s.nachricht(z["id"]))
-            self.neue_mail(e["an"], e["betreff"], e["text"])
+            n = self.s.nachricht(z["id"])
+            e = mailleser.antwort_entwurf(n)
+            absender = next((k for k in self.s.konten() if k["id"] == n["konto"]), None)  # Antwort geht vom Konto, das die Mail bekam
+            self.neue_mail(e["an"], e["betreff"], e["text"], konto=absender)
 
-    def neue_mail(self, an="", betreff="", text=""):
-        NeueMail(self, an, betreff, text, demo=self.demo, konto=self.konto).exec()
+    def neue_mail(self, an="", betreff="", text="", konto=None):
+        konto = konto or self.konto or next((k for k in self.s.konten() if k["smtp_server"]), None)
+        NeueMail(self, an, betreff, text, demo=self.demo, konto=konto).exec()
 
     def markieren(self):
         z = self.aktuelle()
@@ -935,7 +981,7 @@ def starten(speicher, pfad, demo=False, aufnahme=None):
     if splash:
         splash.melde("Bereit.", 1.0)
         t0 = time.time()
-        while time.time() - t0 < 1.2:  # kurz stehen lassen, damit man ihn sieht
+        while time.time() - t0 < 3.5:  # kurz stehen lassen, damit man ihn sieht
             app.processEvents()
             time.sleep(0.02)
         splash.close()
