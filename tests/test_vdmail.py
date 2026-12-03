@@ -573,3 +573,26 @@ class TestPlaner(unittest.TestCase):
         neu = verschieben({"beginn": b, "ende": b + 5400}, date(2026, 12, 7))
         self.assertEqual(datetime.fromtimestamp(neu[0]), datetime(2026, 12, 7, 14, 30))
         self.assertEqual(neu[1] - neu[0], 5400)
+
+
+class TestUhrzeit(unittest.TestCase):
+    def test_lesen_und_mitziehen(self):
+        import os
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from datetime import datetime
+        from PyQt6.QtWidgets import QApplication
+        from vdmail import kalender_ansicht as k
+        from vdmail.speicher import Speicher
+        self.assertEqual(k.uhrzeit_lesen("1430"), (14, 30))
+        self.assertEqual(k.uhrzeit_lesen("9 Uhr"), (9, 0))
+        self.assertIsNone(k.uhrzeit_lesen("25:00"))
+        TestUhrzeit.app = QApplication.instance() or QApplication([])
+        s = Speicher(":memory:")
+        b = int(datetime(2026, 12, 3, 9, 0).timestamp())
+        d = k.TerminDialog(None, s.termine, {"beginn": b, "ende": b + 3600})
+        d.beginn.uhr.setCurrentText("14:20")
+        d.beginn.uhr.lineEdit().editingFinished.emit()
+        self.assertEqual(d.ende.wert(), datetime(2026, 12, 3, 15, 20))
+        d.titel.setText("x")
+        d._speichern()
+        self.assertEqual(datetime.fromtimestamp(s.termine.naechste(0)[0]["beginn"]), datetime(2026, 12, 3, 14, 20))
