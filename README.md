@@ -12,6 +12,7 @@ die Volltextsuche (FTS5) braucht kein Netz und antwortet in Millisekunden.
 - **Bilder auf Wunsch:** Knopf „🖼 Mit Bildern" lädt die Bilder dieser einen Mail (aus der Mail selbst oder einmalig aus dem Netz, nie aus
   dem Heimnetz), das HTML wird vorher bereinigt (keine Skripte, Formulare, fremden Stile). Winzige Tracking-Pixel bleiben blockiert.
   „Absender vertrauen" zeigt Bilder dieses Absenders künftig automatisch.
+- **Hell oder dunkel:** Knopf „☀ Hell / 🌙 Dunkel" schaltet Mails mit Bildern um; dunkel kehrt die Farben der Mail um (Farbton bleibt), die Wahl bleibt gespeichert.
 - **Anhänge speichern:** Anklicken, das Programm holt die Mail bei Bedarf vom Server und fragt, wohin die Datei soll.
 - **STARTTLS:** IMAP auf Port 143 und SMTP auf 587 werden erst verschlüsselt, dann wird angemeldet. Unverschlüsselt meldet sich nie etwas an.
 - **Startbild** mit Pinguin und Fortschrittsbalken, eigenes Symbol (Tux mit Papierflieger).
