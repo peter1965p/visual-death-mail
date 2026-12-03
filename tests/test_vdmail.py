@@ -546,3 +546,30 @@ class TestSchalterUndNachladen(unittest.TestCase):
         self.assertEqual(abruf.alte_holen(Imap(), s, k, "INBOX", o, stueck=30), 0)
         self.assertEqual(s.db.execute("select count(*) from nachrichten").fetchone()[0], 50)
         self.assertEqual(abruf.alte_holen(Imap(), s, k, "[Gmail]/Spam", o), 0)
+
+
+class TestPlaner(unittest.TestCase):
+    def test_aufgaben_und_folgen(self):
+        from vdmail.speicher import Speicher
+        s = Speicher(":memory:")
+        p = s.planer.projekt_anlegen("Umzug")
+        a, b, c = (s.planer.aufgabe_speichern(p, {"titel": t}) for t in "abc")
+        self.assertTrue(s.planer.verbinden(a, b))
+        self.assertTrue(s.planer.verbinden(b, c))
+        self.assertFalse(s.planer.verbinden(c, a))  # Kreis
+        self.assertFalse(s.planer.verbinden(a, a))
+        self.assertTrue(s.planer.blockiert(b))
+        s.planer.status_setzen(a, "fertig")
+        self.assertFalse(s.planer.blockiert(b))
+        s.planer.aufgabe_loeschen(b)
+        self.assertEqual(s.planer.folgen(p), [])
+        s.planer.projekt_loeschen(p)
+        self.assertEqual(s.db.execute("select count(*) from aufgaben").fetchone()[0], 0)
+
+    def test_verschieben(self):
+        from datetime import date, datetime
+        from vdmail.kalender import verschieben
+        b = int(datetime(2026, 12, 3, 14, 30).timestamp())
+        neu = verschieben({"beginn": b, "ende": b + 5400}, date(2026, 12, 7))
+        self.assertEqual(datetime.fromtimestamp(neu[0]), datetime(2026, 12, 7, 14, 30))
+        self.assertEqual(neu[1] - neu[0], 5400)

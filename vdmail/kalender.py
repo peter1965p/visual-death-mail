@@ -143,3 +143,87 @@ def ics_lesen(text: str) -> list[dict]:
             except ValueError:
                 pass
     return aus
+
+
+PLANER_SCHEMA = """
+create table if not exists projekte (id integer primary key, name text not null unique);
+create table if not exists aufgaben (id integer primary key, projekt integer not null references projekte(id) on delete cascade,
+    titel text not null, status text not null default 'offen', wer text default '', faellig integer, notiz text default '', mail integer);
+create table if not exists folgen (von integer not null references aufgaben(id) on delete cascade,
+    nach integer not null references aufgaben(id) on delete cascade, primary key (von, nach));
+"""
+STATUS = (("offen", "Offen"), ("laeuft", "In Arbeit"), ("fertig", "Fertig"))
+
+
+class Planer:
+    """Projekte, Aufgaben und „erst A, dann B"-Verbindungen."""
+    def __init__(self, db):
+        self.db = db
+        db.executescript(PLANER_SCHEMA)
+
+    def projekt_anlegen(self, name: str) -> int:
+        self.db.execute("insert or ignore into projekte(name) values (?)", (name,))
+        self.db.commit()
+        return self.db.execute("select id from projekte where name=?", (name,)).fetchone()[0]
+
+    def projekte(self):
+        return self.db.execute("select * from projekte order by name").fetchall()
+
+    def projekt_loeschen(self, pid: int):
+        self.db.execute("delete from projekte where id=?", (pid,))
+        self.db.commit()
+
+    def aufgabe_speichern(self, projekt: int, t: dict, aid: int | None = None) -> int:
+        werte = [t.get("titel") or "(ohne Titel)", t.get("status") or "offen", t.get("wer") or "", t.get("faellig"), t.get("notiz") or "", t.get("mail")]
+        if aid is None:
+            aid = self.db.execute("insert into aufgaben(titel, status, wer, faellig, notiz, mail, projekt) values (?,?,?,?,?,?,?)",
+                                  werte + [projekt]).lastrowid
+        else:
+            self.db.execute("update aufgaben set titel=?, status=?, wer=?, faellig=?, notiz=?, mail=? where id=?", werte + [aid])
+        self.db.commit()
+        return aid
+
+    def aufgaben(self, projekt: int):
+        return self.db.execute("select * from aufgaben where projekt=? order by faellig is null, faellig, id", (projekt,)).fetchall()
+
+    def status_setzen(self, aid: int, status: str):
+        if status not in dict(STATUS):
+            raise ValueError(status)
+        self.db.execute("update aufgaben set status=? where id=?", (status, aid))
+        self.db.commit()
+
+    def aufgabe_loeschen(self, aid: int):
+        self.db.execute("delete from aufgaben where id=?", (aid,))
+        self.db.commit()
+
+    def verbinden(self, von: int, nach: int) -> bool:
+        """„nach" wartet auf „von". Kreise und Selbstbezug werden abgelehnt."""
+        offen, gesehen = [nach], set()
+        while offen:
+            a = offen.pop()
+            if a == von:
+                return False
+            if a not in gesehen:
+                gesehen.add(a)
+                offen += [r[0] for r in self.db.execute("select nach from folgen where von=?", (a,))]
+        self.db.execute("insert or ignore into folgen(von, nach) values (?,?)", (von, nach))
+        self.db.commit()
+        return True
+
+    def trennen(self, von: int, nach: int):
+        self.db.execute("delete from folgen where von=? and nach=?", (von, nach))
+        self.db.commit()
+
+    def folgen(self, projekt: int):
+        return [(r[0], r[1]) for r in self.db.execute(
+            "select f.von, f.nach from folgen f join aufgaben a on a.id = f.von where a.projekt=?", (projekt,))]
+
+    def blockiert(self, aid: int) -> bool:
+        return self.db.execute("select 1 from folgen f join aufgaben a on a.id = f.von where f.nach=? and a.status != 'fertig'", (aid,)).fetchone() is not None
+
+
+def verschieben(t, neuer_tag) -> tuple[int, int]:
+    """Neuer Beginn und neues Ende, wenn ein Termin auf einen anderen Tag gezogen wird (Uhrzeit und Dauer bleiben)."""
+    alt = datetime.fromtimestamp(t["beginn"])
+    neu = int(datetime.combine(neuer_tag, alt.time()).timestamp())
+    return neu, neu + (t["ende"] - t["beginn"])
