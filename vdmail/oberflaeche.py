@@ -4,8 +4,8 @@ import time
 from pathlib import Path
 from datetime import datetime
 
-from PyQt6.QtCore import QAbstractListModel, QModelIndex, QRect, QSize, Qt, QThread, QTimer, QUrl, pyqtSignal
-from PyQt6.QtGui import QIcon, QColor, QDesktopServices, QFont, QFontMetrics, QKeySequence, QPainter, QPen, QShortcut
+from PyQt6.QtCore import QAbstractListModel, QModelIndex, QRect, QRectF, QSize, Qt, QThread, QTimer, QUrl, pyqtSignal
+from PyQt6.QtGui import QIcon, QLinearGradient, QPainterPath, QPixmap, QColor, QDesktopServices, QFont, QFontMetrics, QKeySequence, QPainter, QPen, QShortcut
 from PyQt6.QtWidgets import (QApplication, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem,
                              QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QStyledItemDelegate, QTextBrowser,
                              QVBoxLayout, QWidget, QFormLayout)
@@ -16,6 +16,65 @@ from . import VERSION, abruf, google, ki, mailleser, schluessel, thunderbird
 
 BLAU, ORANGE, GRUEN = "#5aa0e6", "#f5a623", "#39ff14"  # Grün nur für „NEU“
 ICON = Path(__file__).parent / "assets" / "vdmail.svg"
+SPLASH_BILD = Path(__file__).parent / "assets" / "splash_pinguin.jpg"
+
+
+class Splash(QWidget):
+    """Startbild: der Pinguin mit der Brille rechts, links Name und was gerade passiert."""
+    def __init__(self):
+        super().__init__()
+        self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.SplashScreen)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setFixedSize(600, 340)
+        self.bild = QPixmap(str(SPLASH_BILD))
+        self.status = "Starte …"
+        self.anteil = 0.0
+        screen = QApplication.primaryScreen().availableGeometry()
+        self.move(screen.center() - self.rect().center())
+
+    def melde(self, text, anteil):
+        self.status, self.anteil = text, anteil
+        self.repaint()
+        QApplication.processEvents()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+        form = QPainterPath()
+        form.addRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 18, 18)
+        p.fillPath(form, QColor("#14161c"))
+        p.save()
+        p.setClipPath(form)
+        p.drawPixmap(QRectF(290, 0, 310, 340), self.bild, QRectF(self.bild.rect()))
+        verlauf = QLinearGradient(290, 0, 390, 0)
+        verlauf.setColorAt(0, QColor(20, 22, 28, 255))
+        verlauf.setColorAt(1, QColor(20, 22, 28, 0))
+        p.fillRect(QRectF(290, 0, 100, 340), verlauf)
+        p.restore()
+        p.setPen(QPen(QColor("#2f3340"), 1))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPath(form)
+        f = QFont()
+        f.setPixelSize(34)
+        f.setBold(True)
+        p.setFont(f)
+        p.setPen(QColor("#e7e8ec"))
+        p.drawText(QRectF(32, 78, 270, 46), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "Visual Death")
+        p.setPen(QColor("#ff9a2e"))
+        p.drawText(QRectF(32, 118, 270, 46), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "Mail")
+        f.setPixelSize(14)
+        f.setBold(False)
+        p.setFont(f)
+        p.setPen(QColor("#9a9eab"))
+        p.drawText(QRectF(34, 168, 250, 40), Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap, "Alle Konten, blitzschnell, kein Web")
+        f.setPixelSize(12)
+        p.setFont(f)
+        p.drawText(QRectF(34, 262, 250, 18), Qt.AlignmentFlag.AlignLeft, self.status)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#262a35"))
+        p.drawRoundedRect(QRectF(34, 288, 240, 5), 2.5, 2.5)
+        p.setBrush(QColor("#3b8cff"))
+        p.drawRoundedRect(QRectF(34, 288, 240 * self.anteil, 5), 2.5, 2.5)
 STIL = f"""
 * {{ font-family: "Noto Sans", sans-serif; font-size: 13px; color: #e7e8ec; }}
 QMainWindow, QWidget#grund {{ background: #1a1c22; }}
@@ -867,7 +926,19 @@ def starten(speicher, pfad, demo=False, aufnahme=None):
     app.setApplicationName("Visual Death Mail")
     app.setDesktopFileName("visual-death-mail")  # damit Taskleiste und Starter dasselbe Symbol zeigen
     app.setWindowIcon(QIcon(str(ICON)))
+    splash = None
+    if not aufnahme:
+        splash = Splash()
+        splash.show()
+        splash.melde("Öffne Postfächer …", 0.3)
     f = Hauptfenster(speicher, pfad, demo)
+    if splash:
+        splash.melde("Bereit.", 1.0)
+        t0 = time.time()
+        while time.time() - t0 < 1.2:  # kurz stehen lassen, damit man ihn sieht
+            app.processEvents()
+            time.sleep(0.02)
+        splash.close()
     if aufnahme:  # Bildschirmfoto für die Doku, ohne Fenster auf dem Schirm
         f.show()
         app.processEvents()
