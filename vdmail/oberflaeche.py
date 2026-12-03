@@ -1,6 +1,7 @@
 """Qt-Oberfläche: drei Spalten (Ordner, Liste, Leser), Suche beim Tippen, KI-Tagesübersicht. Kein Web, keine Browser-Engine."""
 import html
 import re
+import subprocess
 import time
 from pathlib import Path
 from datetime import datetime
@@ -9,11 +10,11 @@ from PyQt6.QtCore import QSettings, QAbstractListModel, QModelIndex, QRect, QRec
 from PyQt6.QtGui import QImage, QTextDocument, QIcon, QLinearGradient, QPainterPath, QPixmap, QColor, QDesktopServices, QFont, QFontMetrics, QKeySequence, QPainter, QPen, QShortcut
 from PyQt6.QtWidgets import (QApplication, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem,
                              QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QStyledItemDelegate, QTextBrowser,
-                             QVBoxLayout, QWidget, QFormLayout, QFileDialog)
+                             QVBoxLayout, QWidget, QFormLayout, QFileDialog, QCheckBox)
 
 import json
 
-from . import VERSION, abruf, bilder, google, ki, mailleser, schluessel, thunderbird
+from . import VERSION, abruf, bilder, google, kalender, kalender_ansicht, ki, mailleser, schluessel, thunderbird
 
 BLAU, ORANGE, GRUEN = "#5aa0e6", "#f5a623", "#39ff14"  # Grün nur für „NEU“
 ICON = Path(__file__).parent / "assets" / "vdmail.svg"
@@ -272,6 +273,67 @@ class BilderThread(QThread):
             self.fertig.emit(self.nid, html_, bilder.bilder_holen(quellen, cids), tracker, "")
         except Exception as e:  # noqa: BLE001
             self.fertig.emit(self.nid, "", {}, 0, str(e)[:200])
+
+
+class NachladeThread(QThread):
+    """Holt in kleinen Stücken die älteren Mails nach, bis alle Konten vollständig sind; neue Mails haben immer Vorrang."""
+    stand = pyqtSignal(str)
+
+    def __init__(self, pfad):
+        super().__init__()
+        self.pfad, self.halt = pfad, False
+
+    def run(self):
+        from .speicher import Speicher
+        s = Speicher(self.pfad)
+        for k in [dict(r) for r in s.db.execute("select * from konten where imap_server is not null").fetchall()]:
+            imap = None
+            try:
+                imap = imap_fuer(k)
+                for o in s.db.execute("select id, name from ordner where konto=? order by name != 'INBOX'", (k["id"],)).fetchall():
+                    runde = 0
+                    while not self.halt:
+                        offen = abruf.alte_holen(imap, s, k["id"], o["name"], o["id"])
+                        if not offen:
+                            break
+                        self.stand.emit(f"Ältere Mails: {k['adresse']} · {abruf.utf7_dekodieren(o['name'])} · noch {offen:,}".replace(",", "."))
+                        self.msleep(300)
+                        runde += 1
+                        if runde % 30 == 0:  # Verbindung (und Google-Token) auffrischen
+                            imap.logout()
+                            imap = imap_fuer(k)
+                    if self.halt:
+                        return
+            except Exception as e:  # noqa: BLE001 – ein Konto darf die anderen nicht aufhalten; nächster Lauf macht weiter
+                self.stand.emit(f"Nachladen {k['adresse']} pausiert: {str(e)[:80]}")
+            finally:
+                try:
+                    if imap:
+                        imap.logout()
+                except Exception:  # noqa: BLE001
+                    pass
+
+
+class SchalterDialog(QDialog):
+    """Pro Konto: im gemeinsamen Posteingang zeigen? Von der KI lesen lassen?"""
+    def __init__(self, parent, speicher):
+        super().__init__(parent)
+        self.setWindowTitle("Konten-Schalter")
+        self.resize(560, 300)
+        lay = QVBoxLayout(self)
+        for k in speicher.konten():
+            z = QHBoxLayout()
+            z.addWidget(QLabel(k["adresse"]), 1)
+            for feld, name in (("gemeinsam", "In „Alle Konten“"), ("ki", "KI darf lesen")):
+                c = QCheckBox(name)
+                c.setChecked(bool(k[feld]))
+                c.toggled.connect(lambda w, kid=k["id"], f=feld: speicher.schalter_setzen(kid, f, w))
+                z.addWidget(c)
+            lay.addLayout(z)
+        lay.addStretch()
+        fertig = QPushButton("Fertig")
+        fertig.clicked.connect(self.accept)
+        lay.addWidget(fertig)
 
 
 class AbrufThread(QThread):
@@ -715,6 +777,13 @@ class Hauptfenster(QMainWindow):
         box2.setContentsMargins(14, 0, 14, 0)
         box2.addWidget(kb)
         sl.addLayout(box2)
+        for text, ziel in (("📅  Kalender", self.kalender_zeigen), ("⚙  Konten-Schalter", self.schalter_zeigen)):
+            knopf = QPushButton(text)
+            knopf.clicked.connect(lambda _=False, z=ziel: z())
+            bx = QHBoxLayout()
+            bx.setContentsMargins(14, 6, 14, 0)
+            bx.addWidget(knopf)
+            sl.addLayout(bx)
 
         # Mitte
         mitte = QWidget()
@@ -755,10 +824,13 @@ class Hauptfenster(QMainWindow):
         self.b_modus.setToolTip("Mails mit Bildern hell oder dunkel anzeigen")
         self.b_modus.clicked.connect(self.modus_umschalten)
         self.modus_text()
-        self.b_traut = QPushButton("🛡  Absender vertrauen")
+        self.b_termin = QPushButton("📅  Termin")
+        self.b_termin.setToolTip("Termin aus dieser Mail anlegen")
+        self.b_termin.clicked.connect(lambda _=False: self.termin_aus_mail())
+        self.b_traut = QPushButton("🛡  Vertrauen")
         self.b_traut.setToolTip("Bilder dieses Absenders künftig automatisch zeigen")
         self.b_traut.clicked.connect(self.vertrauen_umschalten)
-        for b in (self.b_antwort, self.b_stern, self.b_ungelesen, self.b_bilder, self.b_traut, self.b_modus):
+        for b in (self.b_antwort, self.b_stern, self.b_ungelesen, self.b_bilder, self.b_traut, self.b_modus, self.b_termin):
             b.setEnabled(False)
             leiste.addWidget(b)
         leiste.addStretch()
@@ -792,6 +864,13 @@ class Hauptfenster(QMainWindow):
             self.auto.start()
             QTimer.singleShot(400, self.abrufen)
         QShortcut(QKeySequence("Ctrl+N"), self, lambda: self.neue_mail())
+        QShortcut(QKeySequence("Ctrl+T"), self, lambda: self.kalender_zeigen())
+        self.nachlade_thread = None
+        self.erinnerung = QTimer(self, interval=30_000)
+        self.erinnerung.timeout.connect(self.erinnern)
+        if not demo:
+            self.erinnerung.start()
+        QApplication.instance().aboutToQuit.connect(self.aufraeumen)
         self.konten_laden()
         self.ordner_laden()
         self.start_ansicht()
@@ -951,7 +1030,8 @@ class Hauptfenster(QMainWindow):
         self.b_bilder.setEnabled(not self.demo)
         self.b_modus.setEnabled(True)
         self.b_traut.setEnabled(bool(n["von_adresse"]))
-        self.b_traut.setText("🛡  Vertraut ✓" if vertraut else "🛡  Absender vertrauen")
+        self.b_traut.setText("🛡  Vertraut ✓" if vertraut else "🛡  Vertrauen")
+        self.b_termin.setEnabled(True)
         warn = ""
         if n["tracker"]:
             warn = ('<div style="margin:12px 22px 0 22px;padding:8px 14px;background:#3f2a12;border-radius:8px;color:#f5a623">'
@@ -1034,7 +1114,7 @@ class Hauptfenster(QMainWindow):
             return
         neu = not self.s.ist_vertraut(z["von_adresse"])
         self.s.vertrauen_setzen(z["von_adresse"], neu)
-        self.b_traut.setText("🛡  Vertraut ✓" if neu else "🛡  Absender vertrauen")
+        self.b_traut.setText("🛡  Vertraut ✓" if neu else "🛡  Vertrauen")
         self.status(f"Bilder von {z['von_adresse']} werden künftig automatisch gezeigt" if neu else "Vertrauen entzogen")
         if neu:
             self.bilder_laden()
@@ -1137,6 +1217,59 @@ class Hauptfenster(QMainWindow):
             return self.status(f"Abruf fehlgeschlagen: {fehler}")
         self.status((f"Abruf fertig: {neu} neue Mails" if neu else "Abruf fertig: nichts Neues") + (f" · Probleme: {fehler}" if fehler else ""))
         self.auffrischen()
+        if not (self.nachlade_thread and self.nachlade_thread.isRunning()):
+            self.nachlade_thread = NachladeThread(self.pfad)
+            self.nachlade_thread.stand.connect(self.status)
+            self.nachlade_thread.finished.connect(self.auffrischen_planen)
+            self.nachlade_thread.start()
+
+    def aufraeumen(self):
+        if self.nachlade_thread and self.nachlade_thread.isRunning():
+            self.nachlade_thread.halt = True
+            self.nachlade_thread.wait(5000)
+
+    def kalender_zeigen(self):
+        kalender_ansicht.Kalender(self, self.s.termine).exec()
+
+    def schalter_zeigen(self):
+        SchalterDialog(self, self.s).exec()
+        self.ordner_laden()
+
+    def termin_aus_mail(self):
+        """Einladung im Anhang übernehmen, sonst Datum und Uhrzeit aus Betreff und Text vorschlagen."""
+        z = self.aktuelle()
+        if not z:
+            return
+        n = self.s.nachricht(z["id"])
+        namen = (n["anhaenge"] or "").split("\n")
+        ics = next((i for i, a in enumerate(namen) if a.lower().endswith(".ics") or "text/calendar" in a), None)
+        if ics is not None and not self.demo:
+            self.status("Einladung wird geholt …")
+            self.einladung_thread = AnhangThread(self.pfad, n["id"], ics)
+            self.einladung_thread.fertig.connect(self.einladung_fertig)
+            return self.einladung_thread.start()
+        bezug = datetime.fromtimestamp(n["datum"]).date() if n["datum"] else None
+        tag, zeit = kalender.datum_finden(f"{n['betreff']}\n{(n['text'] or '')[:3000]}", bezug)
+        tag = tag or datetime.now().date()
+        b = int(datetime(tag.year, tag.month, tag.day, *(zeit or (9, 0))).timestamp())
+        vorgabe = {"titel": n["betreff"] or "", "beginn": b, "ende": b + 3600, "mail": n["id"], "notiz": f"Aus der Mail von {n['von']}"}
+        if kalender_ansicht.TerminDialog(self, self.s.termine, vorgabe).exec():
+            self.status("Termin gespeichert")
+
+    def einladung_fertig(self, name, inhalt, fehler):
+        if fehler:
+            return self.status(f"Einladung nicht geholt: {fehler}")
+        for t in kalender.ics_lesen(inhalt.decode("utf-8", "replace")):
+            if kalender_ansicht.TerminDialog(self, self.s.termine, t).exec():
+                self.status("Termin aus der Einladung gespeichert")
+
+    def erinnern(self):
+        for t in self.s.termine.faellige():
+            text = f"{datetime.fromtimestamp(t['beginn']):%d.%m. %H:%M} · {t['ort']}".strip(" ·")
+            try:
+                subprocess.Popen(["notify-send", "-a", "Visual Death Mail", "-i", str(ICON), "-u", "critical", "--", t["titel"], text])
+            except OSError:
+                QMessageBox.information(self, "Erinnerung", f"{t['titel']}\n{text}")
 
     def ki_starten(self):
         self.status("✦ Der Assistent liest den Tag …")

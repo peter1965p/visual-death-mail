@@ -479,3 +479,70 @@ class TestClientDatei(unittest.TestCase):
             f.flush()
             with self.assertRaises(google.GoogleFehler):
                 google.client_aus_json(f.name)
+
+
+class TestKalender(unittest.TestCase):
+    def test_datum_finden(self):
+        from datetime import date
+        from vdmail.kalender import datum_finden
+        h = date(2026, 12, 3)
+        self.assertEqual(datum_finden("Treffen am 5. Dezember um 14 Uhr", h), (date(2026, 12, 5), (14, 0)))
+        self.assertEqual(datum_finden("Termin 12.01. 9:30 Uhr", h), (date(2027, 1, 12), (9, 30)))
+        self.assertEqual(datum_finden("Guten Morgen, passt morgen 8.15 Uhr?", h), (date(2026, 12, 4), (8, 15)))
+        self.assertEqual(datum_finden("am Montag", h)[0], date(2026, 12, 7))
+        self.assertEqual(datum_finden("Version 1.2 ist da", h), (None, None))
+
+    def test_ics_und_speichern(self):
+        from vdmail.kalender import ics_lesen
+        from vdmail.speicher import Speicher
+        ics = ("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:abc\r\nSUMMARY:Zahnarzt\\, Kontrolle\r\nDTSTART:20261210T080000Z\r\n"
+               "DTEND:20261210T090000Z\r\nBEGIN:VALARM\r\nDESCRIPTION:weg\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+        t = ics_lesen(ics)[0]
+        self.assertEqual(t["titel"], "Zahnarzt, Kontrolle")
+        self.assertNotIn("notiz", t)
+        s = Speicher(":memory:")
+        a = s.termine.speichern(t)
+        self.assertEqual(s.termine.speichern(t), a)  # gleiche Einladung nur einmal
+        self.assertEqual(len(s.termine.zwischen(t["beginn"] - 10, t["beginn"] + 10)), 1)
+        self.assertEqual(len(s.termine.faellige(t["beginn"] - 600)), 1)
+        self.assertEqual(len(s.termine.faellige(t["beginn"] - 600)), 0)
+
+
+class TestSchalterUndNachladen(unittest.TestCase):
+    def test_schalter(self):
+        from vdmail.speicher import Speicher
+        s = Speicher(":memory:")
+        a, b = s.konto_anlegen("A", "a@x.de"), s.konto_anlegen("B", "b@y.de")
+        for k in (a, b):
+            s.speichern(k, s.ordner_id(k, "INBOX"), 1, {"betreff": "rechnung", "datum": 100, "text": "x"})
+        s.fertig()
+        s.schalter_setzen(b, "gemeinsam", False)
+        s.schalter_setzen(b, "ki", False)
+        self.assertEqual(len(s.sammel("inbox")), 1)
+        self.assertEqual(len(s.suchen("rechnung")), 1)
+        self.assertEqual(len(s.suchen("rechnung", b)), 1)
+        self.assertEqual(len(s.heute(0)), 1)
+
+    def test_nachladen_rueckwaerts(self):
+        from vdmail import abruf
+        from vdmail.speicher import Speicher
+
+        class Imap:
+            def select(self, *a, **k):
+                return "OK", [b""]
+
+            def uid(self, befehl, *a):
+                if befehl == "SEARCH":
+                    bis = int(a[1].split(":")[1])
+                    return "OK", [" ".join(str(u) for u in range(1, bis + 1)).encode()]
+                return "OK", [(f"1 (UID {u} FLAGS () BODY[]".encode(), f"Subject: m{u}\r\n\r\nx".encode()) for u in a[0].split(",")]
+
+        s = Speicher(":memory:")
+        k = s.konto_anlegen("A", "a@x.de")
+        o = s.ordner_id(k, "INBOX")
+        s.speichern(k, o, 50, {"betreff": "neu", "datum": 1, "text": ""})
+        offen = abruf.alte_holen(Imap(), s, k, "INBOX", o, stueck=30)
+        self.assertEqual((offen, s.tiefste_uid(o)), (19, 20))
+        self.assertEqual(abruf.alte_holen(Imap(), s, k, "INBOX", o, stueck=30), 0)
+        self.assertEqual(s.db.execute("select count(*) from nachrichten").fetchone()[0], 50)
+        self.assertEqual(abruf.alte_holen(Imap(), s, k, "[Gmail]/Spam", o), 0)
