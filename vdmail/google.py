@@ -32,8 +32,8 @@ def pkce_paar() -> tuple[str, str]:
     return verifier, _b64url(hashlib.sha256(verifier.encode()).digest())
 
 
-def auth_url(client_id: str, rueckkehr: str, challenge: str, state: str, mail: str = "") -> str:
-    q = {"client_id": client_id, "redirect_uri": rueckkehr, "response_type": "code", "scope": SCOPE, "state": state,
+def auth_url(client_id: str, rueckkehr: str, challenge: str, state: str, mail: str = "", zusatz: str = "") -> str:
+    q = {"client_id": client_id, "redirect_uri": rueckkehr, "response_type": "code", "scope": (SCOPE + " " + zusatz).strip(), "state": state,
          "code_challenge": challenge, "code_challenge_method": "S256", "access_type": "offline", "prompt": "consent"}
     if mail:
         q["login_hint"] = mail
@@ -95,7 +95,7 @@ def id_token_mail(id_token: str) -> str:
 
 
 def anmelden(client_id: str, client_secret: str, mail: str = "", oeffnen=webbrowser.open, post=_post, zeit: int = 180,
-             melden=lambda t: None) -> dict:
+             melden=lambda t: None, zusatz: str = "") -> dict:
     """Ganze Anmeldung: Browser öffnen, auf die Rückkehr warten, Code gegen Token tauschen.
     Gibt {"mail", "refresh_token", "access_token", "ablauf"} zurück."""
     verifier, challenge = pkce_paar()
@@ -105,7 +105,7 @@ def anmelden(client_id: str, client_secret: str, mail: str = "", oeffnen=webbrow
     server.timeout = 1
     melden("Der Browser öffnet die Google-Anmeldung …")
     try:
-        oeffnen(auth_url(client_id, rueckkehr, challenge, state, mail))
+        oeffnen(auth_url(client_id, rueckkehr, challenge, state, mail, zusatz))
         ende = time.monotonic() + zeit
         while server.ergebnis is None and time.monotonic() < ende:
             server.handle_request()
@@ -126,6 +126,8 @@ def anmelden(client_id: str, client_secret: str, mail: str = "", oeffnen=webbrow
     if t.get("scope") and "https://mail.google.com/" not in t["scope"].split():
         raise GoogleFehler("Der Gmail-Zugriff wurde nicht erlaubt. Bitte noch einmal anmelden und auf der Zustimmungsseite das Häkchen "
                            "beim Lesen und Senden von Mails setzen.")
+    if zusatz and t.get("scope") and not set(zusatz.split()) <= set(t["scope"].split()):
+        raise GoogleFehler("Der Kalender-Zugriff wurde nicht erlaubt. Bitte noch einmal anmelden und alle Häkchen setzen.")
     if not t.get("refresh_token"):
         raise GoogleFehler("Google hat kein Erneuerungs-Token geschickt (vielleicht war die App schon freigegeben: Zugriff unter "
                            "myaccount.google.com/permissions entziehen und noch einmal versuchen).")

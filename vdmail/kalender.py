@@ -20,6 +20,15 @@ class Termine:
     def __init__(self, db):
         self.db = db
         db.executescript(SCHEMA)
+        da = {r[1] for r in db.execute("pragma table_info(termine)")}
+        for sp, typ in (("gkal", "text"), ("gid", "text"), ("basis", "text"), ("schmutzig", "integer not null default 0")):
+            if sp not in da:  # Spalten für den Google-Abgleich nachrüsten
+                db.execute(f"alter table termine add column {sp} {typ}")
+        db.executescript("create table if not exists kalenderliste (id text primary key, konto integer, name text, haupt integer);"
+                         "create table if not exists geloescht (gkal text not null, gid text not null, primary key (gkal, gid));")
+
+    def kalender_liste(self):
+        return self.db.execute("select * from kalenderliste order by haupt desc, name").fetchall()
 
     def speichern(self, t: dict, tid: int | None = None) -> int:
         werte = {f: t.get(f) for f in FELDER}
@@ -32,12 +41,16 @@ class Termine:
         if tid is None:
             cur = self.db.execute(f"insert into termine({','.join(FELDER)}) values ({','.join('?' * len(FELDER))})", [werte[f] for f in FELDER])
             tid = cur.lastrowid
+            if t.get("gkal"):
+                self.db.execute("update termine set gkal=?, schmutzig=1 where id=?", (t["gkal"], tid))
         else:
-            self.db.execute(f"update termine set {','.join(f + '=?' for f in FELDER)}, erinnert=0 where id=?", [werte[f] for f in FELDER] + [tid])
+            self.db.execute(f"update termine set {','.join(f + '=?' for f in FELDER)}, erinnert=0, schmutzig=(gkal is not null) where id=?",
+                            [werte[f] for f in FELDER] + [tid])
         self.db.commit()
         return tid
 
     def loeschen(self, tid: int):
+        self.db.execute("insert or ignore into geloescht(gkal, gid) select gkal, gid from termine where id=? and gkal is not null and gid is not null", (tid,))
         self.db.execute("delete from termine where id=?", (tid,))
         self.db.commit()
 

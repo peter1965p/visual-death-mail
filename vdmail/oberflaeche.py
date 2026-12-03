@@ -14,7 +14,7 @@ from PyQt6.QtWidgets import (QApplication, QComboBox, QDialog, QFrame, QHBoxLayo
 
 import json
 
-from . import VERSION, abruf, bilder, google, kalender, kalender_ansicht, karte, ki, mailleser, schluessel, thunderbird
+from . import VERSION, abruf, bilder, gkalender, google, kalender, kalender_ansicht, karte, ki, mailleser, schluessel, thunderbird
 
 BLAU, ORANGE, GRUEN = "#5aa0e6", "#f5a623", "#39ff14"  # Grün nur für „NEU“
 ICON = Path(__file__).parent / "assets" / "vdmail.svg"
@@ -329,11 +329,73 @@ class SchalterDialog(QDialog):
                 c.setChecked(bool(k[feld]))
                 c.toggled.connect(lambda w, kid=k["id"], f=feld: speicher.schalter_setzen(kid, f, w))
                 z.addWidget(c)
+            if k["art"] == "google":
+                kb = QPushButton("Kalender ✓" if k["kalender"] else "📅 Kalender verbinden")
+                kb.clicked.connect(lambda _=False, konto=dict(k), knopf=kb: self.kalender_verbinden(speicher, konto, knopf))
+                z.addWidget(kb)
             lay.addLayout(z)
+        self.meldung = QLabel("")
+        self.meldung.setWordWrap(True)
+        lay.addWidget(self.meldung)
         lay.addStretch()
         fertig = QPushButton("Fertig")
         fertig.clicked.connect(self.accept)
         lay.addWidget(fertig)
+
+
+class KalenderThread(QThread):
+    """Gleicht die Google-Kalender aller verbundenen Konten ab."""
+    fertig = pyqtSignal(str)
+
+    def __init__(self, pfad):
+        super().__init__()
+        self.pfad = pfad
+
+    def run(self):
+        from .speicher import Speicher
+        s = Speicher(self.pfad)
+        texte = []
+        for k in s.db.execute("select * from konten where kalender=1").fetchall():
+            try:
+                z = gkalender.abgleichen(s.db, k["id"], gkalender.anfrage_mit(google.zugriff(k["adresse"], schluessel.holen)))
+                texte.append(f"Kalender abgeglichen: {z['neu']} neu, {z['geaendert']} geändert, {z['weg']} entfernt, {z['hoch']} zu Google")
+            except Exception as e:  # noqa: BLE001
+                texte.append(str(e)[:200])
+        self.fertig.emit(" · ".join(texte) or "Noch kein Google-Kalender verbunden.")
+
+    def kalender_verbinden(self, speicher, konto, knopf):
+        roh = schluessel.holen(google.CLIENT_SCHLUESSEL)
+        if not roh:
+            return self.meldung.setText("Erst den Google-Client laden („Konto hinzufügen“).")
+        c = json.loads(roh)
+        knopf.setEnabled(False)
+        self.gthread = GoogleThread(c["id"], c["secret"], konto["adresse"], zusatz=gkalender.SCOPE)
+
+        def fertig(d):
+            try:
+                kalender_zugang_speichern(speicher, konto, d)
+                knopf.setText("Kalender ✓")
+                self.meldung.setText("Verbunden. Der Abgleich läuft beim nächsten Takt oder über „Google abgleichen“.")
+            except Exception as e:  # noqa: BLE001
+                fehler(str(e))
+
+        def fehler(text):
+            knopf.setEnabled(True)
+            self.meldung.setText(text)
+
+        self.gthread.fertig.connect(fertig)
+        self.gthread.fehler.connect(fehler)
+        self.gthread.start()
+
+
+def kalender_zugang_speichern(speicher, konto: dict, d: dict):
+    """Nach der Zustimmung mit Kalender-Recht: Token ersetzen und das Konto für den Abgleich vormerken."""
+    if d["mail"].lower() != konto["adresse"].lower():
+        raise google.GoogleFehler("Angemeldet wurde ein anderes Konto, nichts gespeichert.")
+    schluessel.speichern("google:" + konto["adresse"], d["refresh_token"])
+    google._zwischen[konto["adresse"]] = (d["access_token"], d["ablauf"])
+    speicher.db.execute("update konten set kalender=1 where id=?", (konto["id"],))
+    speicher.db.commit()
 
 
 class AbrufThread(QThread):
@@ -383,13 +445,13 @@ class GoogleThread(QThread):
     fertig = pyqtSignal(dict)
     fehler = pyqtSignal(str)
 
-    def __init__(self, client_id, client_secret, mail=""):
+    def __init__(self, client_id, client_secret, mail="", zusatz=""):
         super().__init__()
-        self.c, self.mail = (client_id, client_secret), mail
+        self.c, self.mail, self.zusatz = (client_id, client_secret), mail, zusatz
 
     def run(self):
         try:
-            self.fertig.emit(google.anmelden(*self.c, mail=self.mail, melden=self.stand.emit,
+            self.fertig.emit(google.anmelden(*self.c, mail=self.mail, melden=self.stand.emit, zusatz=self.zusatz,
                                              oeffnen=lambda u: QDesktopServices.openUrl(QUrl(u))))
         except Exception as e:  # noqa: BLE001
             self.fehler.emit(str(e)[:300])
@@ -869,6 +931,12 @@ class Hauptfenster(QMainWindow):
         QShortcut(QKeySequence("Ctrl+N"), self, lambda: self.neue_mail())
         QShortcut(QKeySequence("Ctrl+T"), self, lambda: self.kalender_zeigen())
         self.nachlade_thread = None
+        self.kalender_thread, self.kalender_nochmal = None, False
+        self.kalender_takt = QTimer(self, interval=300_000)
+        self.kalender_takt.timeout.connect(self.kalender_abgleichen)
+        if not demo:
+            self.kalender_takt.start()
+            QTimer.singleShot(2000, self.kalender_abgleichen)
         self.erinnerung = QTimer(self, interval=30_000)
         self.erinnerung.timeout.connect(self.erinnern)
         if not demo:
@@ -1233,10 +1301,29 @@ class Hauptfenster(QMainWindow):
 
     def kalender_zeigen(self):
         if self.planung is None:
-            self.planung = karte.Planung(self.s, lambda: self.seiten.setCurrentIndex(0))
+            self.planung = karte.Planung(self.s, lambda: self.seiten.setCurrentIndex(0), self.kalender_abgleichen)
             self.seiten.addWidget(self.planung)
         self.seiten.setCurrentWidget(self.planung)
         self.planung.laden()
+
+    def kalender_abgleichen(self):
+        if self.demo:
+            return
+        if self.kalender_thread and self.kalender_thread.isRunning():
+            self.kalender_nochmal = True  # Änderung während eines Laufs: danach noch einmal
+            return
+        self.kalender_nochmal = False
+        self.kalender_thread = KalenderThread(self.pfad)
+        self.kalender_thread.fertig.connect(self.kalender_fertig)
+        self.kalender_thread.start()
+
+    def kalender_fertig(self, text):
+        self.status(text)
+        if self.planung and self.seiten.currentWidget() is self.planung and not QApplication.activeModalWidget():
+            if not QApplication.mouseButtons():
+                self.planung.laden()
+        if self.kalender_nochmal:
+            QTimer.singleShot(500, self.kalender_abgleichen)
 
     def schalter_zeigen(self):
         SchalterDialog(self, self.s).exec()
