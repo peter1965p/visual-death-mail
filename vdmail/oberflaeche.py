@@ -8,7 +8,7 @@ from datetime import datetime
 
 from PyQt6.QtCore import QSettings, QAbstractListModel, QModelIndex, QRect, QRectF, QSize, Qt, QThread, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QImage, QTextDocument, QIcon, QLinearGradient, QPainterPath, QPixmap, QColor, QDesktopServices, QFont, QFontMetrics, QKeySequence, QPainter, QPen, QShortcut
-from PyQt6.QtWidgets import (QApplication, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem,
+from PyQt6.QtWidgets import QSystemTrayIcon, (QApplication, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem,
                              QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QStyledItemDelegate, QTextBrowser,
                              QVBoxLayout, QWidget, QFormLayout, QFileDialog, QCheckBox, QStackedWidget)
 
@@ -1507,7 +1507,7 @@ class Hauptfenster(QMainWindow):
         self.start_ansicht()
 
 
-def starten(speicher, pfad, demo=False, aufnahme=None):
+def starten(speicher, pfad, demo=False, aufnahme=None, still=False):
     app = QApplication.instance() or QApplication([])
     app.setApplicationName("Visual Death Mail")
     app.setDesktopFileName("visual-death-mail")  # damit Taskleiste und Starter dasselbe Symbol zeigen
@@ -1517,7 +1517,7 @@ def starten(speicher, pfad, demo=False, aufnahme=None):
         return 0
     splash = None
     DAUER = 3.5
-    if not aufnahme:
+    if not aufnahme and not still:  # Autostart: ohne Splash, nur der Pinguin in der Leiste
         splash = Splash()
         splash.show()
         t0 = time.time()
@@ -1549,9 +1549,15 @@ def starten(speicher, pfad, demo=False, aufnahme=None):
         app.processEvents()
         f.grab().save(aufnahme[0])
         return 0
-    f.show()
+    if echt and still:
+        for _ in range(60):  # beim Anmelden kommt die Systemleiste manchmal erst nach dem Programm
+            if QSystemTrayIcon.isSystemTrayAvailable():
+                break
+            time.sleep(0.5)
     if echt:
         f.ablage = ablage.Ablage(f, str(ICON))
         if f.ablage.tray:
             QShortcut(QKeySequence("Ctrl+Q"), f, f.ablage.beenden)
+    if not (still and echt and f.ablage.tray):
+        f.show()  # ohne Leiste lieber ein sichtbares Fenster als ein unsichtbares Programm
     return app.exec()
