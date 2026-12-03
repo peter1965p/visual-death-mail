@@ -123,6 +123,9 @@ def anmelden(client_id: str, client_secret: str, mail: str = "", oeffnen=webbrow
     melden("Anmeldung wird abgeschlossen …")
     t = post(TOKEN_URL, {"code": q["code"], "client_id": client_id, "client_secret": client_secret, "code_verifier": verifier,
                          "redirect_uri": rueckkehr, "grant_type": "authorization_code"})
+    if t.get("scope") and "https://mail.google.com/" not in t["scope"].split():
+        raise GoogleFehler("Der Gmail-Zugriff wurde nicht erlaubt. Bitte noch einmal anmelden und auf der Zustimmungsseite das Häkchen "
+                           "beim Lesen und Senden von Mails setzen.")
     if not t.get("refresh_token"):
         raise GoogleFehler("Google hat kein Erneuerungs-Token geschickt (vielleicht war die App schon freigegeben: Zugriff unter "
                            "myaccount.google.com/permissions entziehen und noch einmal versuchen).")
