@@ -4,7 +4,7 @@ import sqlite3
 import time
 from pathlib import Path
 
-from .kalender import Termine
+from .kalender import Planer, Termine
 
 SCHEMA = """
 create table if not exists konten (id integer primary key, name text not null, adresse text not null unique, art text not null default 'imap');
@@ -52,6 +52,7 @@ class Speicher:
         if "tief" not in {r[1] for r in self.db.execute("pragma table_info(ordner)")}:
             self.db.execute("alter table ordner add column tief integer")
         self.termine = Termine(self.db)
+        self.planer = Planer(self.db)
         self.db.commit()
 
     # ----- Konten und Ordner -----

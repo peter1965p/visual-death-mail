@@ -10,11 +10,11 @@ from PyQt6.QtCore import QSettings, QAbstractListModel, QModelIndex, QRect, QRec
 from PyQt6.QtGui import QImage, QTextDocument, QIcon, QLinearGradient, QPainterPath, QPixmap, QColor, QDesktopServices, QFont, QFontMetrics, QKeySequence, QPainter, QPen, QShortcut
 from PyQt6.QtWidgets import (QApplication, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem,
                              QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QStyledItemDelegate, QTextBrowser,
-                             QVBoxLayout, QWidget, QFormLayout, QFileDialog, QCheckBox)
+                             QVBoxLayout, QWidget, QFormLayout, QFileDialog, QCheckBox, QStackedWidget)
 
 import json
 
-from . import VERSION, abruf, bilder, google, kalender, kalender_ansicht, ki, mailleser, schluessel, thunderbird
+from . import VERSION, abruf, bilder, google, kalender, kalender_ansicht, karte, ki, mailleser, schluessel, thunderbird
 
 BLAU, ORANGE, GRUEN = "#5aa0e6", "#f5a623", "#39ff14"  # Grün nur für „NEU“
 ICON = Path(__file__).parent / "assets" / "vdmail.svg"
@@ -730,7 +730,10 @@ class Hauptfenster(QMainWindow):
         self.bilder_thread = None
         grund = QWidget()
         grund.setObjectName("grund")
-        self.setCentralWidget(grund)
+        self.seiten = QStackedWidget()  # Mails und Planung im selben Fenster
+        self.seiten.addWidget(grund)
+        self.setCentralWidget(self.seiten)
+        self.planung = None
         wurzel = QHBoxLayout(grund)
         wurzel.setContentsMargins(0, 0, 0, 0)
         wurzel.setSpacing(0)
@@ -777,7 +780,7 @@ class Hauptfenster(QMainWindow):
         box2.setContentsMargins(14, 0, 14, 0)
         box2.addWidget(kb)
         sl.addLayout(box2)
-        for text, ziel in (("📅  Kalender", self.kalender_zeigen), ("⚙  Konten-Schalter", self.schalter_zeigen)):
+        for text, ziel in (("📅  Kalender & Planer", self.kalender_zeigen), ("⚙  Konten-Schalter", self.schalter_zeigen)):
             knopf = QPushButton(text)
             knopf.clicked.connect(lambda _=False, z=ziel: z())
             bx = QHBoxLayout()
@@ -1229,7 +1232,11 @@ class Hauptfenster(QMainWindow):
             self.nachlade_thread.wait(5000)
 
     def kalender_zeigen(self):
-        kalender_ansicht.Kalender(self, self.s.termine).exec()
+        if self.planung is None:
+            self.planung = karte.Planung(self.s, lambda: self.seiten.setCurrentIndex(0))
+            self.seiten.addWidget(self.planung)
+        self.seiten.setCurrentWidget(self.planung)
+        self.planung.laden()
 
     def schalter_zeigen(self):
         SchalterDialog(self, self.s).exec()
