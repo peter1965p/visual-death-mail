@@ -452,3 +452,15 @@ class TestBilderLayout(unittest.TestCase):
         self.assertIn("color:#123", h)
         self.assertNotIn("position", h)
         self.assertNotIn("url(", h)
+
+
+class TestDunkel(unittest.TestCase):
+    def test_farben_umkehren(self):
+        from vdmail import bilder
+        h = bilder.dunkel_machen('<td bgcolor="#ffffff" style="color:#000000;background-color:white">Text #ffffff</td>')
+        self.assertNotIn('bgcolor="#ffffff"', h)
+        self.assertIn("Text #ffffff", h)  # Text außerhalb von Tags bleibt
+        self.assertNotIn("white", h)
+        # Blau bleibt blau (Farbton), wird nur heller
+        b = bilder._umkehren("#0050d0")
+        self.assertTrue(b.startswith("#") and int(b[5:7], 16) > int(b[1:3], 16))

@@ -170,3 +170,37 @@ def bilder_holen(quellen: list[str], cids: dict[str, bytes]) -> dict[int, bytes]
         if daten:
             aus[i] = daten
     return aus
+
+
+# ----- Dunkle Ansicht: Farben der Mail umkehren (Helligkeit spiegeln, Farbton bleibt), wie der dunkle Lesemodus in Thunderbird -----
+import colorsys
+import re
+
+BENANNT = {"white": "#ffffff", "black": "#000000", "gray": "#808080", "grey": "#808080", "silver": "#c0c0c0", "red": "#ff0000", "blue": "#0000ff",
+           "green": "#008000", "orange": "#ffa500", "yellow": "#ffff00", "navy": "#000080", "transparent": "transparent"}
+_HEX = re.compile(r"#([0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b")
+_FARBE = re.compile(r"(?<![\w-])(?:white|black|gr[ae]y|silver|red|blue|green|orange|yellow|navy)(?![\w-])", re.I)
+
+
+def _umkehren(hexwert: str) -> str:
+    h = hexwert.lstrip("#")
+    if len(h) == 3:
+        h = "".join(c * 2 for c in h)
+    r, g, b = (int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
+    hue, hell, sat = colorsys.rgb_to_hls(r, g, b)
+    hell = 1 - hell
+    hell = min(0.93, max(0.1, hell)) if sat < 0.15 else min(0.85, max(0.2, hell))  # Grautöne nicht ganz schwarz/weiß, Farben nicht zu dunkel
+    r, g, b = colorsys.hls_to_rgb(hue, hell, sat)
+    return "#{:02x}{:02x}{:02x}".format(round(r * 255), round(g * 255), round(b * 255))
+
+
+def farben_umkehren(text: str) -> str:
+    text = _FARBE.sub(lambda m: BENANNT.get(m.group(0).lower(), m.group(0)), text)
+    return _HEX.sub(lambda m: _umkehren(m.group(0)), text)
+
+
+def dunkel_machen(html: str) -> str:
+    """Kehrt Farben in Attributen und Stilen um; der Text außerhalb von Tags bleibt unberührt."""
+    def tag(m):
+        return farben_umkehren(m.group(0))
+    return re.sub(r"<[^>]+>", tag, html)

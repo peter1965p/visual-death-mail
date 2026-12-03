@@ -5,7 +5,7 @@ import time
 from pathlib import Path
 from datetime import datetime
 
-from PyQt6.QtCore import QAbstractListModel, QModelIndex, QRect, QRectF, QSize, Qt, QThread, QTimer, QUrl, pyqtSignal
+from PyQt6.QtCore import QSettings, QAbstractListModel, QModelIndex, QRect, QRectF, QSize, Qt, QThread, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QImage, QTextDocument, QIcon, QLinearGradient, QPainterPath, QPixmap, QColor, QDesktopServices, QFont, QFontMetrics, QKeySequence, QPainter, QPen, QShortcut
 from PyQt6.QtWidgets import (QApplication, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem,
                              QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QStyledItemDelegate, QTextBrowser,
@@ -649,6 +649,8 @@ class Hauptfenster(QMainWindow):
         self.modell = ListenModell()
         self.ki_text = ""
         self.kopf_html = ""
+        self.html_id = None
+        self.letzte = None
         self.bilder_thread = None
         grund = QWidget()
         grund.setObjectName("grund")
@@ -733,10 +735,16 @@ class Hauptfenster(QMainWindow):
         self.b_bilder = QPushButton("🖼  Mit Bildern")
         self.b_bilder.setToolTip("Lädt die Bilder dieser Mail und zeigt sie an (Tracking-Pixel bleiben blockiert)")
         self.b_bilder.clicked.connect(lambda _=False: self.bilder_laden())
+        self.einst = QSettings("visual-death", "mail")
+        self.hell = self.einst.value("hell", "0") in ("1", 1, True, "true")
+        self.b_modus = QPushButton()
+        self.b_modus.setToolTip("Mails mit Bildern hell oder dunkel anzeigen")
+        self.b_modus.clicked.connect(self.modus_umschalten)
+        self.modus_text()
         self.b_traut = QPushButton("🛡  Absender vertrauen")
         self.b_traut.setToolTip("Bilder dieses Absenders künftig automatisch zeigen")
         self.b_traut.clicked.connect(self.vertrauen_umschalten)
-        for b in (self.b_antwort, self.b_stern, self.b_ungelesen, self.b_bilder, self.b_traut):
+        for b in (self.b_antwort, self.b_stern, self.b_ungelesen, self.b_bilder, self.b_traut, self.b_modus):
             b.setEnabled(False)
             leiste.addWidget(b)
         leiste.addStretch()
@@ -927,6 +935,7 @@ class Hauptfenster(QMainWindow):
             b.setEnabled(True)
         vertraut = self.s.ist_vertraut(n["von_adresse"])
         self.b_bilder.setEnabled(not self.demo)
+        self.b_modus.setEnabled(True)
         self.b_traut.setEnabled(bool(n["von_adresse"]))
         self.b_traut.setText("🛡  Vertraut ✓" if vertraut else "🛡  Absender vertrauen")
         warn = ""
@@ -945,6 +954,7 @@ class Hauptfenster(QMainWindow):
         roh_text = re.sub(r"[\u200b\u200c\u200d\u034f\u00ad\ufeff]", "", roh_text)
         text = html.escape(re.sub(r"\n[ \t]*(?:\n[ \t]*)+", "\n\n", roh_text).strip())
         text = self.links(text)
+        self.html_id = None
         self.kopf_html = self.kopf(html.escape(n["betreff"] or ""), unter) + warn
         self.leser.setHtml(self.kopf_html + f'<div style="margin:14px 22px 30px 22px;line-height:1.6;white-space:pre-wrap">{text}</div></body>')
         self.ordner_titel_aktualisieren()
@@ -966,6 +976,7 @@ class Hauptfenster(QMainWindow):
             return  # inzwischen eine andere Mail geöffnet
         if fehler:
             return self.status(fehler if not still else f"Bilder nicht geholt: {fehler}")
+        self.letzte = (nid, html_, daten, tracker)
         doc = self.leser.document()
         for i, d in daten.items():
             img = QImage()
@@ -974,10 +985,34 @@ class Hauptfenster(QMainWindow):
                     img = img.scaledToWidth(640, Qt.TransformationMode.SmoothTransformation)
                 doc.addResource(QTextDocument.ResourceType.ImageResource, QUrl(f"vdbild:{i}"), img)
         hinweis = f" · {tracker} Tracking-Pixel blockiert" if tracker else ""
-        self.leser.setHtml(self.kopf_html + '<div style="margin:14px 22px 30px 22px"><table width="100%" cellpadding="14" cellspacing="0">'
-                           f'<tr><td bgcolor="#ffffff" style="color:#202124">{html_}</td></tr></table></div></body>')
-        self.leser.verticalScrollBar().setValue(0)
+        self.html_zeigen()
         self.status(f"{len(daten)} Bilder geladen{hinweis}")
+
+    def html_zeigen(self):
+        """Zeigt die bereinigte HTML-Mail hell oder dunkel."""
+        nid, html_, daten, tracker = self.letzte
+        self.html_id = nid
+        if self.hell:
+            grund, schrift, link = "#ffffff", "#202124", "#0b57d0"
+        else:
+            grund, schrift, link = "#1d1f26", "#e7e8ec", "#6fa8ff"
+            html_ = bilder.dunkel_machen(html_)
+        self.leser.document().setDefaultStyleSheet(f"a {{ color: {link}; }}")
+        self.leser.setHtml(self.kopf_html + '<div style="margin:14px 22px 30px 22px"><table width="100%" cellpadding="14" cellspacing="0">'
+                           f'<tr><td bgcolor="{grund}" style="color:{schrift}">{html_}</td></tr></table></div></body>')
+        self.leser.verticalScrollBar().setValue(0)
+
+    def modus_text(self):
+        self.b_modus.setText("☀  Hell" if not self.hell else "🌙  Dunkel")
+
+    def modus_umschalten(self):
+        self.hell = not self.hell
+        self.einst.setValue("hell", "1" if self.hell else "0")
+        self.modus_text()
+        z = self.aktuelle()
+        if self.html_id is not None and z and z["id"] == self.html_id:
+            self.html_zeigen()
+        self.status("Mails mit Bildern erscheinen " + ("hell" if self.hell else "dunkel"))
 
     def vertrauen_umschalten(self):
         z = self.aktuelle()
