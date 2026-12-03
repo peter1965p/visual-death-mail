@@ -490,6 +490,9 @@ class KontoDialog(QDialog):
         self.g_knopf.setObjectName("blau")
         self.g_knopf.clicked.connect(self.google_anmelden)
         lay.addWidget(self.g_knopf)
+        j_knopf = QPushButton("Google-Client aus JSON-Datei laden …")
+        j_knopf.clicked.connect(self.json_laden)
+        lay.addWidget(j_knopf)
         if thunderbird.profile():
             tb = QPushButton("Konten aus Thunderbird übernehmen")
             tb.clicked.connect(self.aus_thunderbird)
@@ -520,6 +523,17 @@ class KontoDialog(QDialog):
             self.g_status.setText(f"Google-Konto {d.google_adressen[0]}: oben „Mit Google anmelden“ klicken.")
         if self.s.konten() and d.result() == QDialog.DialogCode.Accepted:
             self.accept()
+
+    def json_laden(self):
+        """Die von Google heruntergeladene Datei wählen; ID und Geheimnis kommen in den Schlüsselbund."""
+        pfad, _ = QFileDialog.getOpenFileName(self, "Google-Client-Datei", str(Path.home() / "Downloads"), "Google-Client (client_secret*.json);;JSON (*.json)")
+        if not pfad:
+            return
+        try:
+            schluessel.speichern(google.CLIENT_SCHLUESSEL, json.dumps(google.client_aus_json(pfad)))
+        except (google.GoogleFehler, schluessel.SchluesselFehler) as e:
+            return self.g_status.setText(str(e))
+        self.g_status.setText("Google-Client gespeichert. Die heruntergeladene Datei kannst du jetzt löschen.")
 
     def google_anmelden(self):
         if not schluessel.holen(google.CLIENT_SCHLUESSEL):
