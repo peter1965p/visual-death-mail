@@ -976,6 +976,7 @@ class Hauptfenster(QMainWindow):
         hinweis = f" · {tracker} Tracking-Pixel blockiert" if tracker else ""
         self.leser.setHtml(self.kopf_html + '<div style="margin:14px 22px 30px 22px"><table width="100%" cellpadding="14" cellspacing="0">'
                            f'<tr><td bgcolor="#ffffff" style="color:#202124">{html_}</td></tr></table></div></body>')
+        self.leser.verticalScrollBar().setValue(0)
         self.status(f"{len(daten)} Bilder geladen{hinweis}")
 
     def vertrauen_umschalten(self):
