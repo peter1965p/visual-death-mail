@@ -8,7 +8,7 @@ from PyQt6.QtCore import QAbstractListModel, QModelIndex, QRect, QRectF, QSize, 
 from PyQt6.QtGui import QIcon, QLinearGradient, QPainterPath, QPixmap, QColor, QDesktopServices, QFont, QFontMetrics, QKeySequence, QPainter, QPen, QShortcut
 from PyQt6.QtWidgets import (QApplication, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem,
                              QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QStyledItemDelegate, QTextBrowser,
-                             QVBoxLayout, QWidget, QFormLayout)
+                             QVBoxLayout, QWidget, QFormLayout, QFileDialog)
 
 import json
 
@@ -211,6 +211,41 @@ class KiThread(QThread):
         self.fertig.emit(text, quelle)
 
 
+def imap_fuer(k):
+    """Öffnet die IMAP-Verbindung eines Kontos (Kennwort oder Google-Token aus dem Schlüsselbund)."""
+    if k["art"] == "google":
+        return abruf.imap_verbinden(k["imap_server"], k["benutzer"] or k["adresse"], token=google.zugriff(k["adresse"], schluessel.holen))
+    kennwort = schluessel.holen(k["adresse"])
+    if not kennwort:
+        raise RuntimeError("Kein Kennwort im Schlüsselbund. Bitte das Konto neu einrichten.")
+    return abruf.imap_verbinden(k["imap_server"], k["benutzer"] or k["adresse"], kennwort, port=k["imap_port"] or 993)
+
+
+class AnhangThread(QThread):
+    """Holt eine Mail vom Server und zieht einen Anhang heraus."""
+    fertig = pyqtSignal(str, bytes, str)
+
+    def __init__(self, pfad, nid, nummer):
+        super().__init__()
+        self.pfad, self.nid, self.nummer = pfad, nid, nummer
+
+    def run(self):
+        from .speicher import Speicher
+        try:
+            s = Speicher(self.pfad)
+            n = s.db.execute("select n.uid, n.konto, o.name from nachrichten n join ordner o on o.id = n.ordner where n.id=?", (self.nid,)).fetchone()
+            k = s.db.execute("select * from konten where id=?", (n["konto"],)).fetchone()
+            imap = imap_fuer(k)
+            try:
+                roh = abruf.roh_holen(imap, n["name"], n["uid"])
+            finally:
+                imap.logout()
+            name, inhalt = mailleser.anhang_holen(roh, self.nummer)
+            self.fertig.emit(name, inhalt, "")
+        except Exception as e:  # noqa: BLE001
+            self.fertig.emit("", b"", str(e)[:200])
+
+
 class AbrufThread(QThread):
     """Holt neue Mails aller Ordner aller Konten im Hintergrund; hat eine eigene Datenbankverbindung."""
     stand = pyqtSignal(str)
@@ -236,13 +271,7 @@ class AbrufThread(QThread):
         self.fertig.emit(neu if not fehler or neu else -1, "; ".join(fehler))
 
     def konto_holen(self, s, k):
-        if k["art"] == "google":
-            imap = abruf.imap_verbinden(k["imap_server"], k["benutzer"] or k["adresse"], token=google.zugriff(k["adresse"], schluessel.holen))
-        else:
-            kennwort = schluessel.holen(k["adresse"])
-            if not kennwort:
-                raise RuntimeError("Kein Kennwort im Schlüsselbund. Bitte das Konto neu einrichten.")
-            imap = abruf.imap_verbinden(k["imap_server"], k["benutzer"] or k["adresse"], kennwort, port=k["imap_port"] or 993)
+        imap = imap_fuer(k)
         neu = 0
         try:
             for name in abruf.ordner_reihenfolge(abruf.ordner_namen(imap)):
@@ -866,8 +895,9 @@ class Hauptfenster(QMainWindow):
                     '🛡 Dieser Absender wollte mit einem Tracking-Pixel prüfen, ob du die Mail öffnest. Es wurde nichts geladen.</div>')
         anh = ""
         if n["anhaenge"]:
-            anh = '<div style="margin-top:8px">' + " ".join(
-                f'<span style="background:#252833;border:1px solid #383b47;padding:3px 9px">📎 {html.escape(a)}</span>' for a in n["anhaenge"].split("\n")) + "</div>"
+            links = " ".join(f'<a href="anhang:{i}" style="color:{BLAU};text-decoration:none">📎 {html.escape(a)}</a>'
+                             for i, a in enumerate(n["anhaenge"].split("\n")))
+            anh = f'<div style="margin-top:8px">{links}</div><div style="color:#7d8190;margin-top:3px">Anklicken zum Speichern</div>'
         d = datetime.fromtimestamp(n["datum"]).strftime("%A, %d. %B %Y, %H:%M") if n["datum"] else ""
         unter = (f'<div style="margin-top:10px;color:#9a9eab"><b style="color:{ORANGE}">{html.escape(n["von"] or "")}</b> '
                  f'&lt;{html.escape(n["von_adresse"] or "")}&gt;<br>an {html.escape(n["an"] or "")} · {d}</div>{anh}')
@@ -882,8 +912,30 @@ class Hauptfenster(QMainWindow):
         import re
         return re.sub(r"(https?://[^\s<>()]+)", rf'<a style="color:{BLAU}" href="\1">\1</a>', text)
 
+    def anhang_speichern(self, nummer):
+        z = self.aktuelle()
+        if not z or self.demo:
+            return self.status("Im Beispielpostfach gibt es keine echten Anhänge.")
+        self.status("Anhang wird geholt …")
+        self.anhang_thread = AnhangThread(self.pfad, z["id"], nummer)
+        self.anhang_thread.fertig.connect(self.anhang_fertig)
+        self.anhang_thread.start()
+
+    def anhang_fertig(self, name, inhalt, fehler):
+        if fehler:
+            return self.status(f"Anhang nicht geholt: {fehler}")
+        ordner = Path.home() / "Downloads"
+        ziel, _ = QFileDialog.getSaveFileName(self, "Anhang speichern", str((ordner if ordner.is_dir() else Path.home()) / name))
+        if ziel:
+            Path(ziel).write_bytes(inhalt)
+            self.status(f"Gespeichert: {ziel}")
+        else:
+            self.status("Abgebrochen")
+
     def link_geklickt(self, url: QUrl):
         ziel = url.toString()
+        if ziel.startswith("anhang:"):
+            return self.anhang_speichern(int(ziel.split(":")[1]))
         if QMessageBox.question(self, "Link öffnen?", f"Dieser Link führt zu:\n\n{ziel}\n\nWirklich im Browser öffnen?") == QMessageBox.StandardButton.Yes:
             QDesktopServices.openUrl(url)
 

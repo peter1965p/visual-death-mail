@@ -89,9 +89,26 @@ def neue_holen(imap, speicher, konto: int, ordner_name: str, ordner: int, grenze
     return neu
 
 
+def roh_holen(imap, ordner_name: str, uid: int) -> bytes:
+    """Holt eine einzelne Mail komplett vom Server (für Anhänge); schreibt nichts."""
+    typ, _ = imap.select(f'"{ordner_name}"', readonly=True)
+    if typ != "OK":
+        raise RuntimeError("Ordner nicht lesbar.")
+    typ, teile = imap.uid("FETCH", str(uid), "(BODY.PEEK[])")
+    for t in teile or []:
+        if isinstance(t, tuple):
+            return t[1]
+    raise RuntimeError("Mail nicht mehr auf dem Server.")
+
+
 def imap_verbinden(server: str, benutzer: str, kennwort: str | None = None, token: str | None = None, port: int = 993):
     """Sichere IMAP-Verbindung (TLS). Mit `token` Google/Microsoft per XOAUTH2, sonst mit Kennwort."""
-    imap = imaplib.IMAP4_SSL(server, port, ssl_context=ssl.create_default_context(), timeout=30)
+    ctx = ssl.create_default_context()
+    if port == 143:  # Klartext-Port: erst STARTTLS aushandeln, ohne Verschlüsselung wird nie angemeldet
+        imap = imaplib.IMAP4(server, port, timeout=30)
+        imap.starttls(ssl_context=ctx)
+    else:
+        imap = imaplib.IMAP4_SSL(server, port, ssl_context=ctx, timeout=30)
     if token:
         imap.authenticate("XOAUTH2", lambda _: google.xoauth2(benutzer, token).encode())
     else:
@@ -116,15 +133,27 @@ def senden(smtp, nachricht: EmailMessage):
     smtp.send_message(nachricht)
 
 
+def _smtp_offnen(server: str, port: int):
+    """465 = TLS von Anfang an, sonst (587, 25) STARTTLS; ohne Verschlüsselung wird nie angemeldet."""
+    ctx = ssl.create_default_context()
+    if port == 465:
+        return smtplib.SMTP_SSL(server, port, context=ctx, timeout=30)
+    s = smtplib.SMTP(server, port, timeout=30)
+    s.ehlo()
+    s.starttls(context=ctx)
+    s.ehlo()
+    return s
+
+
 def smtp_verbinden(server: str, benutzer: str, kennwort: str, port: int = 465):
-    s = smtplib.SMTP_SSL(server, port, context=ssl.create_default_context(), timeout=30)
+    s = _smtp_offnen(server, port)
     s.login(benutzer, kennwort)
     return s
 
 
 def smtp_verbinden_oauth(server: str, benutzer: str, token: str, port: int = 465):
     """SMTP-Anmeldung mit Zugriffs-Token (XOAUTH2), für Google-Konten."""
-    s = smtplib.SMTP_SSL(server, port, context=ssl.create_default_context(), timeout=30)
+    s = _smtp_offnen(server, port)
     s.ehlo()
     code, antwort = s.docmd("AUTH", "XOAUTH2 " + base64.b64encode(google.xoauth2(benutzer, token).encode()).decode())
     if code != 235:
