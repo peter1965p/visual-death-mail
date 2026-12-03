@@ -973,17 +973,21 @@ def starten(speicher, pfad, demo=False, aufnahme=None):
     app.setDesktopFileName("visual-death-mail")  # damit Taskleiste und Starter dasselbe Symbol zeigen
     app.setWindowIcon(QIcon(str(ICON)))
     splash = None
+    DAUER = 3.5
     if not aufnahme:
         splash = Splash()
         splash.show()
-        splash.melde("Öffne Postfächer …", 0.3)
+        t0 = time.time()
+        splash.melde("Öffne Postfächer …", 0.05)
     f = Hauptfenster(speicher, pfad, demo)
     if splash:
-        splash.melde("Bereit.", 1.0)
-        t0 = time.time()
-        while time.time() - t0 < 3.5:  # kurz stehen lassen, damit man ihn sieht
-            app.processEvents()
+        schritte = ((0.0, "Öffne Postfächer …"), (0.3, "Lade Mails aus dem lokalen Speicher …"),
+                    (0.6, "Baue den Suchindex auf …"), (0.85, "Fast fertig …"))
+        while (t := (time.time() - t0) / DAUER) < 1.0:  # Balken läuft gleichmäßig über die ganze Startzeit
+            splash.melde([x for ab, x in schritte if t >= ab][-1], t)
             time.sleep(0.02)
+        splash.melde("Bereit.", 1.0)
+        time.sleep(0.25)
         splash.close()
     if aufnahme:  # Bildschirmfoto für die Doku, ohne Fenster auf dem Schirm
         f.show()
