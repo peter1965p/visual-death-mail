@@ -5,7 +5,13 @@ die Volltextsuche (FTS5) braucht kein Netz und antwortet in Millisekunden.
 
 ![Posteingang mit Leser](docs/mail.png)
 
-## Was es heute kann (Version 0.1)
+## Was es heute kann (Version 0.2)
+
+- **Gemeinsamer Posteingang:** Mit mehreren Konten ist „Alle Konten“ die Startansicht: Posteingang, Ungelesen, Markiert und Gesendet über
+  alle Konten, jede Mail mit Konto-Etikett. Die Suche läuft dann über alle Konten. Antworten gehen vom Konto, das die Mail bekam.
+- **Anhänge speichern:** Anklicken, das Programm holt die Mail bei Bedarf vom Server und fragt, wohin die Datei soll.
+- **STARTTLS:** IMAP auf Port 143 und SMTP auf 587 werden erst verschlüsselt, dann wird angemeldet. Unverschlüsselt meldet sich nie etwas an.
+- **Startbild** mit Pinguin und Fortschrittsbalken, eigenes Symbol (Tux mit Papierflieger).
 
 - **Drei Spalten:** Ordner mit ungelesenen Mails, Liste mit Vorschau, Leser. Death-Look in Blau und Orange.
 - **Suche beim Tippen** über alle Ordner (Strg+K): Wörter, Absender, Rechnungsnummern, mit Vorsilben, Treffer mit Fundstelle. Offline.
@@ -43,10 +49,9 @@ python3 -m unittest discover -s tests
 ## Noch nicht gebaut
 
 - Anmeldung mit Microsoft über OAuth
-- STARTTLS-Verbindungen (bisher nur TLS von Anfang an, Port 993 und 465)
 - Ein Posteingang für Teams, Telegram und Slack
 - Kalender, Termine aus Mails, Personenansicht
-- Anhänge speichern und Entwürfe, Unterordner, Konversationen
+- Entwürfe, Unterordner, Konversationen, Anhänge beim Schreiben
 - Ende-zu-Ende-Verschlüsselung (PGP, S/MIME)
 - Antwortentwürfe und Spam-Vorschläge durch die KI
 

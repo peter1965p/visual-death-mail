@@ -358,3 +358,32 @@ class TestGemeinsam(unittest.TestCase):
         self.assertEqual([r["konto_name"] for r in z], ["b@y.de", "a@x.de"])
         self.assertEqual(s.sammel_zaehler()["ungelesen"], (2, 2))
         self.assertEqual(len(s.suchen("rechnung")), 2)
+
+
+class TestAnhangUndStarttls(unittest.TestCase):
+    def test_anhang_holen(self):
+        from email.message import EmailMessage
+        from vdmail import mailleser
+        m = EmailMessage()
+        m["From"], m["To"], m["Subject"] = "a@x.de", "b@y.de", "Rechnung"
+        m.set_content("Hallo")
+        m.add_attachment(b"%PDF-1.4 test", maintype="application", subtype="pdf", filename="re/chnung.pdf")
+        name, inhalt = mailleser.anhang_holen(m.as_bytes(), 0)
+        self.assertEqual(inhalt, b"%PDF-1.4 test")
+        self.assertNotIn("/", name)
+
+    def test_starttls_ports(self):
+        from unittest import mock
+        from vdmail import abruf
+        with mock.patch.object(abruf.imaplib, "IMAP4") as klar, mock.patch.object(abruf.imaplib, "IMAP4_SSL") as ssl_:
+            abruf.imap_verbinden("h", "u", "k", port=143)
+            klar.return_value.starttls.assert_called_once()
+            ssl_.assert_not_called()
+            abruf.imap_verbinden("h", "u", "k", port=993)
+            ssl_.assert_called_once()
+        with mock.patch.object(abruf.smtplib, "SMTP") as klar, mock.patch.object(abruf.smtplib, "SMTP_SSL") as ssl_:
+            abruf.smtp_verbinden("h", "u", "k", port=587)
+            klar.return_value.starttls.assert_called_once()
+            klar.return_value.login.assert_called_once()
+            abruf.smtp_verbinden("h", "u", "k", port=465)
+            ssl_.assert_called_once()

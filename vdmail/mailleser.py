@@ -110,3 +110,11 @@ def antwort_entwurf(n, eigene_adresse: str = "") -> dict:
         betreff = "Re: " + betreff
     zitat = "\n".join("> " + z for z in (n["text"] or "").splitlines()[:60])
     return {"an": n["von_adresse"], "betreff": betreff, "text": f"\n\n{n['von']} schrieb:\n{zitat}"}
+
+
+def anhang_holen(roh: bytes, nummer: int) -> tuple[str, bytes]:
+    """Name und Inhalt des Anhangs Nr. `nummer` (Reihenfolge wie in `lesen`)."""
+    m = email.message_from_bytes(roh, policy=email.policy.default)
+    teil = list(m.iter_attachments())[nummer]
+    name = (teil.get_filename() or f"anhang-{nummer + 1}").replace("/", "_").replace("\\", "_")
+    return name, teil.get_payload(decode=True) or b""
