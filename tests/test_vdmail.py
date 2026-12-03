@@ -343,3 +343,18 @@ class ThunderbirdTests(unittest.TestCase):
                 (tb / n / "prefs.js").write_text("")
             (tb / "profiles.ini").write_text("[Profile0]\nName=alt\nIsRelative=1\nPath=a.alt\n\n[Profile1]\nName=neu\nIsRelative=1\nPath=b.default-release\nDefault=1\n")
             self.assertEqual([p.name for p in thunderbird.profile(Path(t))], ["b.default-release", "a.alt"])
+
+
+class TestGemeinsam(unittest.TestCase):
+    def test_sammel_ueber_konten(self):
+        from vdmail.speicher import Speicher
+        s = Speicher(":memory:")
+        a, b = s.konto_anlegen("A", "a@x.de"), s.konto_anlegen("B", "b@y.de")
+        for k, uid, t in ((a, 1, 100), (b, 1, 200)):
+            o = s.ordner_id(k, "INBOX")
+            s.speichern(k, o, uid, {"betreff": f"m{k}", "von": "v", "von_adresse": "v@z", "datum": t, "text": "hallo rechnung"})
+        s.fertig()
+        z = s.sammel("inbox")
+        self.assertEqual([r["konto_name"] for r in z], ["b@y.de", "a@x.de"])
+        self.assertEqual(s.sammel_zaehler()["ungelesen"], (2, 2))
+        self.assertEqual(len(s.suchen("rechnung")), 2)
