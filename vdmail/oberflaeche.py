@@ -14,7 +14,7 @@ from PyQt6.QtWidgets import (QApplication, QComboBox, QDialog, QFrame, QHBoxLayo
 
 import json
 
-from . import VERSION, abruf, bilder, einladung, gkalender, google, kalender, kalender_ansicht, karte, ki, mailleser, schluessel, thunderbird
+from . import VERSION, ablage, abruf, bilder, einladung, gkalender, google, kalender, kalender_ansicht, karte, ki, mailleser, schluessel, thunderbird
 
 BLAU, ORANGE, GRUEN = "#5aa0e6", "#f5a623", "#39ff14"  # Grün nur für „NEU“
 ICON = Path(__file__).parent / "assets" / "vdmail.svg"
@@ -1512,6 +1512,9 @@ def starten(speicher, pfad, demo=False, aufnahme=None):
     app.setApplicationName("Visual Death Mail")
     app.setDesktopFileName("visual-death-mail")  # damit Taskleiste und Starter dasselbe Symbol zeigen
     app.setWindowIcon(QIcon(str(ICON)))
+    echt = not demo and not aufnahme
+    if echt and ablage.schon_offen():
+        return 0
     splash = None
     DAUER = 3.5
     if not aufnahme:
@@ -1547,4 +1550,8 @@ def starten(speicher, pfad, demo=False, aufnahme=None):
         f.grab().save(aufnahme[0])
         return 0
     f.show()
+    if echt:
+        f.ablage = ablage.Ablage(f, str(ICON))
+        if f.ablage.tray:
+            QShortcut(QKeySequence("Ctrl+Q"), f, f.ablage.beenden)
     return app.exec()
