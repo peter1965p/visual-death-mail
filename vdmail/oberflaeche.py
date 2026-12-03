@@ -14,7 +14,7 @@ from PyQt6.QtWidgets import (QApplication, QComboBox, QDialog, QFrame, QHBoxLayo
 
 import json
 
-from . import VERSION, abruf, bilder, gkalender, google, kalender, kalender_ansicht, karte, ki, mailleser, schluessel, thunderbird
+from . import VERSION, abruf, bilder, einladung, gkalender, google, kalender, kalender_ansicht, karte, ki, mailleser, schluessel, thunderbird
 
 BLAU, ORANGE, GRUEN = "#5aa0e6", "#f5a623", "#39ff14"  # Grün nur für „NEU“
 ICON = Path(__file__).parent / "assets" / "vdmail.svg"
@@ -715,6 +715,28 @@ class KontoDialog(QDialog):
         self.accept()
 
 
+def punkt_symbol(farbe: str) -> QIcon:
+    """Statuspunkt wie auf den Karten im Netzplan."""
+    bild = QPixmap(24, 24)
+    bild.fill(Qt.GlobalColor.transparent)
+    p = QPainter(bild)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(farbe))
+    p.drawEllipse(5, 5, 14, 14)
+    p.end()
+    return QIcon(bild)
+
+
+def smtp_fuer(k):
+    if k["art"] == "google":
+        return abruf.smtp_verbinden_oauth(k["smtp_server"], k["benutzer"] or k["adresse"], google.zugriff(k["adresse"], schluessel.holen), k["smtp_port"] or 465)
+    kennwort = schluessel.holen(k["adresse"])
+    if not kennwort:
+        raise RuntimeError("Kein Kennwort im Schlüsselbund.")
+    return abruf.smtp_verbinden(k["smtp_server"], k["benutzer"] or k["adresse"], kennwort, k["smtp_port"] or 465)
+
+
 class NeueMail(QDialog):
     def __init__(self, parent, an="", betreff="", text="", demo=True, konto=None):
         super().__init__(parent)
@@ -753,13 +775,7 @@ class NeueMail(QDialog):
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
             msg = abruf.nachricht_bauen(k["adresse"], self.an.text().strip(), self.betreff.text().strip(), self.text.toPlainText())
-            if k["art"] == "google":
-                smtp = abruf.smtp_verbinden_oauth(k["smtp_server"], k["benutzer"] or k["adresse"], google.zugriff(k["adresse"], schluessel.holen), k["smtp_port"] or 465)
-            else:
-                kennwort = schluessel.holen(k["adresse"])
-                if not kennwort:
-                    raise RuntimeError("Kein Kennwort im Schlüsselbund.")
-                smtp = abruf.smtp_verbinden(k["smtp_server"], k["benutzer"] or k["adresse"], kennwort, k["smtp_port"] or 465)
+            smtp = smtp_fuer(k)
             try:
                 abruf.senden(smtp, msg)
             finally:
@@ -842,7 +858,7 @@ class Hauptfenster(QMainWindow):
         box2.setContentsMargins(14, 0, 14, 0)
         box2.addWidget(kb)
         sl.addLayout(box2)
-        for text, ziel in (("📅  Kalender & Planer", self.kalender_zeigen), ("⚙  Konten-Schalter", self.schalter_zeigen)):
+        for text, ziel in (("📅  Kalender && Planer", self.kalender_zeigen), ("⚙  Konten-Schalter", self.schalter_zeigen)):
             knopf = QPushButton(text)
             knopf.clicked.connect(lambda _=False, z=ziel: z())
             bx = QHBoxLayout()
@@ -900,6 +916,47 @@ class Hauptfenster(QMainWindow):
             leiste.addWidget(b)
         leiste.addStretch()
         rl.addLayout(leiste)
+        # Leiste für Termineinladungen
+        self.einl_box = QFrame()
+        self.einl_box.setObjectName("einladung")
+        # Karte wie im Netzplan: dunkle Fläche, blauer Rand, Knöpfe mit Statuspunkt
+        self.einl_box.setStyleSheet(
+            f"QFrame#einladung {{ background: #1e2028; border: 1px solid {BLAU}; border-radius: 12px; }}"
+            "QLabel { border: 0; background: transparent; color: #e7e8ec; }"
+            "QPushButton { background: #252832; color: #e7e8ec; border: 1px solid #383b47; border-radius: 9px; padding: 7px 16px; }"
+            f"QPushButton:hover {{ border-color: {BLAU}; color: {BLAU}; }}"
+            "QPushButton:disabled { color: #6b6f7c; border-color: #2d303a; }")
+        eb = QVBoxLayout(self.einl_box)
+        eb.setContentsMargins(16, 12, 16, 12)
+        eb.setSpacing(6)
+        self.einl_titel = QLabel()
+        self.einl_titel.setWordWrap(True)
+        self.einl_titel.setTextFormat(Qt.TextFormat.PlainText)
+        self.einl_titel.setStyleSheet(f"color: {ORANGE}; font-weight: 700;")
+        eb.addWidget(self.einl_titel)
+        self.einl_text = QLabel()
+        self.einl_text.setWordWrap(True)
+        self.einl_text.setTextFormat(Qt.TextFormat.PlainText)
+        eb.addWidget(self.einl_text)
+        ez = QHBoxLayout()
+        self.einl_knoepfe = {}
+        for status, text, farbe in (("ACCEPTED", "Zusagen", "#3ecf8e"), ("TENTATIVE", "Vielleicht", ORANGE),
+                                    ("DECLINED", "Absagen", "#f0716f"), ("NUR", "In den Kalender", BLAU)):
+            kn = QPushButton("  " + text)
+            kn.setIcon(punkt_symbol(farbe))
+            kn.setCursor(Qt.CursorShape.PointingHandCursor)
+            kn.clicked.connect(lambda _=False, st=status: self.einladung_antworten(st))
+            ez.addWidget(kn)
+            self.einl_knoepfe[status] = kn
+        ez.addStretch()
+        eb.addLayout(ez)
+        self.einl_box.hide()
+        rahmen = QHBoxLayout()
+        rahmen.setContentsMargins(18, 4, 18, 0)
+        rahmen.addWidget(self.einl_box)
+        rl.addLayout(rahmen)
+        self.einl = None
+        self.einl_lader = []
         self.leser = QTextBrowser()
         self.leser.setOpenLinks(False)
         self.leser.anchorClicked.connect(self.link_geklickt)
@@ -1103,6 +1160,7 @@ class Hauptfenster(QMainWindow):
         self.b_traut.setEnabled(bool(n["von_adresse"]))
         self.b_traut.setText("🛡  Vertraut ✓" if vertraut else "🛡  Vertrauen")
         self.b_termin.setEnabled(True)
+        self.einladung_pruefen(n)
         warn = ""
         if n["tracker"]:
             warn = ('<div style="margin:12px 22px 0 22px;padding:8px 14px;background:#3f2a12;border-radius:8px;color:#f5a623">'
@@ -1349,6 +1407,77 @@ class Hauptfenster(QMainWindow):
         vorgabe = {"titel": n["betreff"] or "", "beginn": b, "ende": b + 3600, "mail": n["id"], "notiz": f"Aus der Mail von {n['von']}"}
         if kalender_ansicht.TerminDialog(self, self.s.termine, vorgabe).exec():
             self.status("Termin gespeichert")
+
+    def einladung_pruefen(self, n):
+        """Hat die Mail einen Termin im Anhang, erscheint die Leiste mit Zusagen/Absagen."""
+        self.einl = None
+        self.einl_box.hide()
+        namen = (n["anhaenge"] or "").split("\n")
+        ics = next((i for i, a in enumerate(namen) if a.lower().endswith(".ics") or "text/calendar" in a), None)
+        if ics is None or self.demo:
+            return
+        t = AnhangThread(self.pfad, n["id"], ics)
+        t.fertig.connect(lambda _name, inhalt, fehler, mid=n["id"], konto=n["konto"]: self.einladung_zeigen(mid, konto, inhalt, fehler))
+        self.einl_lader = [x for x in self.einl_lader if x.isRunning()] + [t]
+        t.start()
+
+    def einladung_zeigen(self, mid, konto_id, inhalt, fehler):
+        z = self.aktuelle()
+        if fehler or not z or z["id"] != mid:
+            return
+        e = einladung.lesen(inhalt.decode("utf-8", "replace"))
+        if not e:
+            return
+        konto = next((dict(k) for k in self.s.konten() if k["id"] == konto_id), None)
+        self.einl = {"e": e, "konto": konto, "mail": mid}
+        t = e["termin"]
+        wann = datetime.fromtimestamp(t["beginn"]).strftime("%d.%m.%Y" if t.get("ganztag") else "%d.%m.%Y, %H:%M")
+        bis = "" if t.get("ganztag") else datetime.fromtimestamp(t["ende"]).strftime(" – %H:%M")
+        self.einl_titel.setText(t["titel"])
+        zeile = f"{wann}{bis}" + (f"  ·  {t['ort']}" if t.get("ort") else "")
+        abgesagt = e["methode"] == "CANCEL"
+        antwortbar = e["methode"] == "REQUEST" and bool(e["organisator"]) and bool(konto and konto["smtp_server"])
+        if abgesagt:
+            zeile += "\nDieser Termin wurde abgesagt."
+        elif einladung.vorhanden(self.s.db, t):
+            zeile += "\nSteht schon im Kalender."
+        self.einl_text.setText(zeile)
+        for status, kn in self.einl_knoepfe.items():
+            kn.setEnabled(True)
+            kn.setVisible(not abgesagt and (antwortbar if status != "NUR" else not antwortbar))
+        self.einl_box.show()
+
+    def einladung_antworten(self, status):
+        if not self.einl:
+            return
+        e, konto = self.einl["e"], self.einl["konto"]
+        texte = []
+        if status != "DECLINED":
+            liste = self.s.termine.kalender_liste()
+            haupt = next((k["id"] for k in liste if k["haupt"]), None)
+            neu = einladung.eintragen(self.s.termine, e, haupt, self.einl["mail"], status == "TENTATIVE")
+            texte.append("In den Kalender eingetragen" if neu else "Stand schon im Kalender")
+            if neu:
+                self.kalender_abgleichen()
+        elif einladung.vorhanden(self.s.db, e["termin"]):
+            texte.append("Der Termin steht noch im Kalender, bitte dort löschen")
+        if status != "NUR":
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                smtp = smtp_fuer(konto)
+                try:
+                    abruf.senden(smtp, einladung.antwort(e, konto["adresse"], status))
+                finally:
+                    smtp.quit()
+                texte.append(f"{einladung.ANTWORTEN[status]} an {e['organisator']} gesendet")
+            except Exception as x:  # noqa: BLE001
+                texte.append(f"Antwort NICHT gesendet: {str(x)[:200]}")
+            finally:
+                QApplication.restoreOverrideCursor()
+        self.einl_text.setText(self.einl_text.text().split("\nSteht schon")[0] + "\n✓ " + " · ".join(texte))
+        for kn in self.einl_knoepfe.values():
+            kn.setEnabled(False)
+        self.status(" · ".join(texte))
 
     def einladung_fertig(self, name, inhalt, fehler):
         if fehler:

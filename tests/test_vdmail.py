@@ -652,3 +652,30 @@ class TestKalenderAbgleich(unittest.TestCase):
         g.events.clear()
         gkalender.abgleichen(s.db, 1, g, jetzt)
         self.assertEqual([r["titel"] for r in s.db.execute("select titel from termine")], ["privat"])
+
+
+class TestEinladung(unittest.TestCase):
+    ICS = ("BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:abc\r\nDTSTART:20261210T130000Z\r\nDTEND:20261210T140000Z\r\n"
+           "ORGANIZER;CN=BA:mailto:chef@example.org\r\nSUMMARY:Videotermin\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+
+    def test_zusage(self):
+        from vdmail import einladung, mailleser
+        from vdmail.speicher import Speicher
+        from email.message import EmailMessage
+        e = einladung.lesen(self.ICS)
+        self.assertEqual((e["methode"], e["organisator"]), ("REQUEST", "chef@example.org"))
+        s = Speicher(":memory:")
+        self.assertTrue(einladung.eintragen(s.termine, e, "k@x"))
+        self.assertFalse(einladung.eintragen(s.termine, e, "k@x"))
+        self.assertEqual(s.db.execute("select schmutzig, gkal from termine").fetchone()[:], (1, "k@x"))
+        m = einladung.antwort(e, "ich@example.org", "ACCEPTED")
+        kal = m.get_body(preferencelist=("calendar",)) if False else [t for t in m.walk() if t.get_content_type() == "text/calendar"][0]
+        self.assertIn("PARTSTAT=ACCEPTED:mailto:ich@example.org", kal.get_content())
+        self.assertEqual((m["To"], kal.get_param("method")), ("chef@example.org", "REPLY"))
+        # Einladung nur als zweite Darstellung im Text wird auch gefunden
+        x = EmailMessage()
+        x["From"], x["Subject"] = "a@b.de", "Einladung"
+        x.set_content("Hallo")
+        x.add_alternative(self.ICS, subtype="calendar")
+        self.assertEqual(mailleser.lesen(bytes(x))["anhaenge"], ["einladung.ics"])
+        self.assertIn(b"UID:abc", mailleser.anhang_holen(bytes(x), 0)[1])
