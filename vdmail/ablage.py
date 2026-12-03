@@ -1,4 +1,6 @@
 """Pinguin in der Systemleiste: Fenster schließen versteckt nur, Abruf und Erinnerungen laufen weiter. Außerdem: nur eine Instanz."""
+import json
+
 from PyQt6.QtCore import QEvent, QObject, QTimer, Qt
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket
@@ -7,13 +9,13 @@ from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 KANAL = "visual-death-mail"
 
 
-def schon_offen() -> bool:
+def schon_offen(ziele=()) -> bool:
     """Läuft das Programm bereits, wird dessen Fenster nach vorn geholt."""
     s = QLocalSocket()
     s.connectToServer(KANAL)
     if not s.waitForConnected(300):
         return False
-    s.write(b"zeigen")
+    s.write(json.dumps(list(ziele)).encode() + b"\n")
     s.waitForBytesWritten(300)
     s.disconnectFromServer()
     return True
@@ -56,8 +58,15 @@ class Ablage(QObject):
 
     def _anklopfen(self):
         c = self.server.nextPendingConnection()
+        c.waitForReadyRead(500)
+        try:
+            ziele = json.loads(bytes(c.readLine()).decode() or "[]")
+        except ValueError:
+            ziele = []
         c.disconnected.connect(c.deleteLater)
         self.zeigen()
+        if ziele:
+            QTimer.singleShot(0, lambda: self.f.oeffnen(ziele))
 
     def zeigen(self):
         self.f.setWindowState(self.f.windowState() & ~Qt.WindowState.WindowMinimized)

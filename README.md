@@ -5,10 +5,11 @@ die Volltextsuche (FTS5) braucht kein Netz und antwortet in Millisekunden.
 
 ![Posteingang mit Leser](docs/mail.png)
 
-## Was es heute kann (Version 0.7)
+## Was es heute kann (Version 0.8)
 
 - **Kalender & Planer im Netzplan-Stil,** im selben Fenster: Wochenplan mit Tageszonen (Termin auf einen anderen Tag ziehen), Projektplan mit
   Offen / In Arbeit / Fertig (Karte ziehen, blauen Ring auf eine andere Karte ziehen = „erst, dann"), laufende Punkte, Zoom.
+- **Standardprogramm:** übernimmt `mailto:`-Links und Kalenderdateien (.ics); die Desktop-Datei liegt in `vdmail/assets/`.
 - **Systemleiste:** Pinguin mit orangem Punkt bei ungelesener Post. Schließen versteckt nur das Fenster (Abruf und Erinnerungen laufen weiter),
   Beenden über Rechtsklick oder Strg+Q. Ein zweiter Start holt das vorhandene Fenster nach vorn.
   Mit `--tray` (z. B. im Autostart) startet es still in der Leiste.

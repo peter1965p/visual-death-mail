@@ -1,8 +1,8 @@
-"""Start: python3 -m vdmail [--tray] [--demo] [--aufnahme datei.png [mail|suche|ki]]"""
+"""Start: python3 -m vdmail [--tray] [mailto:… | datei.ics] [--demo] [--aufnahme datei.png [mail|suche|ki]]"""
 import sys
 from pathlib import Path
 
-from . import demo, oberflaeche
+from . import aufruf, demo, oberflaeche
 from .speicher import Speicher
 
 
@@ -19,7 +19,7 @@ def main(argv=None):
         demo.fuellen(s)
     if pfad == ":memory:":  # Aufnahme: der KI-Thread öffnet eine eigene Verbindung, nimmt aber nichts aus dem Speicher
         pass
-    return oberflaeche.starten(s, pfad, ist_demo, aufnahme, still="--tray" in a)
+    return oberflaeche.starten(s, pfad, ist_demo, aufnahme, still="--tray" in a, ziele=[] if aufnahme else aufruf.ziele(a))
 
 
 if __name__ == "__main__":
