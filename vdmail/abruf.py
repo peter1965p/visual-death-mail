@@ -101,6 +101,40 @@ def roh_holen(imap, ordner_name: str, uid: int) -> bytes:
     raise RuntimeError("Mail nicht mehr auf dem Server.")
 
 
+NICHT_NACHLADEN = re.compile(r"(all mail|alle nachrichten|spam|junk|trash|papierkorb|important|wichtig|starred|markiert|drafts|entw)", re.I)
+
+
+def alte_holen(imap, speicher, konto: int, ordner_name: str, ordner: int, stueck: int = 100, charge: int = 20) -> int:
+    """Holt ein Stück ältere Mails (rückwärts ab der ältesten gespeicherten). Gibt die Zahl der noch offenen UIDs zurück."""
+    grenze = speicher.tiefste_uid(ordner)
+    if grenze is None or grenze <= 1 or NICHT_NACHLADEN.search(utf7_dekodieren(ordner_name)):
+        return 0
+    typ, _ = imap.select('"' + ordner_name.replace("\\", "\\\\").replace('"', '\\"') + '"', readonly=True)
+    if typ != "OK":
+        return 0
+    typ, daten = imap.uid("SEARCH", None, f"UID 1:{grenze - 1}")
+    uids = sorted(int(u) for u in (daten[0] or b"").split() if int(u) < grenze)
+    if not uids:
+        speicher.tief_setzen(ordner, 1)
+        return 0
+    gruppe_alle = uids[-stueck:]
+    for start in range(len(gruppe_alle), 0, -charge):
+        gruppe = gruppe_alle[max(0, start - charge):start]
+        typ, teile = imap.uid("FETCH", ",".join(map(str, gruppe)), "(UID FLAGS BODY.PEEK[])")
+        if typ != "OK":
+            raise RuntimeError("Server hat das Nachladen abgelehnt.")
+        for teil in teile or []:
+            if not isinstance(teil, tuple):
+                continue
+            kopf, roh = teil
+            m = re.search(rb"UID (\d+)", kopf)
+            if m and len(roh) <= MAX_MAILGROESSE:
+                speicher.speichern(konto, ordner, int(m.group(1)), mailleser.lesen(roh), b"\\Seen" in kopf)
+        speicher.tief_setzen(ordner, gruppe[0])  # auch übersprungene zählen als geprüft, sonst Endlosschleife
+        speicher.fertig()
+    return len(uids) - len(gruppe_alle)
+
+
 def imap_verbinden(server: str, benutzer: str, kennwort: str | None = None, token: str | None = None, port: int = 993):
     """Sichere IMAP-Verbindung (TLS). Mit `token` Google/Microsoft per XOAUTH2, sonst mit Kennwort."""
     ctx = ssl.create_default_context()

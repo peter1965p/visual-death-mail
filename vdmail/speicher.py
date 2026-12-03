@@ -4,6 +4,8 @@ import sqlite3
 import time
 from pathlib import Path
 
+from .kalender import Termine
+
 SCHEMA = """
 create table if not exists konten (id integer primary key, name text not null, adresse text not null unique, art text not null default 'imap');
 create table if not exists ordner (id integer primary key, konto integer not null references konten(id) on delete cascade,
@@ -34,7 +36,7 @@ class Speicher:
     def __init__(self, pfad="vdmail.db"):
         if pfad != ":memory:":
             Path(pfad).parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(str(pfad), check_same_thread=False)
+        self.db = sqlite3.connect(str(pfad), check_same_thread=False, timeout=30)
         self.db.row_factory = sqlite3.Row
         self.db.execute("pragma foreign_keys = on")
         self.db.execute("pragma journal_mode = wal")
@@ -44,6 +46,12 @@ class Speicher:
                         ("smtp_server", "text"), ("smtp_port", "integer default 465")):
             if sp not in spalten:  # ältere Datenbanken nachrüsten
                 self.db.execute(f"alter table konten add column {sp} {typ}")
+        for sp in ("gemeinsam", "ki"):  # Schalter pro Konto
+            if sp not in spalten:
+                self.db.execute(f"alter table konten add column {sp} integer not null default 1")
+        if "tief" not in {r[1] for r in self.db.execute("pragma table_info(ordner)")}:
+            self.db.execute("alter table ordner add column tief integer")
+        self.termine = Termine(self.db)
         self.db.commit()
 
     # ----- Konten und Ordner -----
@@ -74,6 +82,20 @@ class Speicher:
             "select o.id, o.name, count(n.id) as gesamt, coalesce(sum(1 - n.gelesen), 0) as ungelesen from ordner o "
             "left join nachrichten n on n.ordner = o.id where o.konto = ? group by o.id order by "
             "case o.name when 'INBOX' then 0 else 1 end, o.name", (konto,)).fetchall()
+
+    def schalter_setzen(self, konto: int, feld: str, wert: bool):
+        if feld not in ("gemeinsam", "ki"):
+            raise ValueError(feld)
+        self.db.execute(f"update konten set {feld}=? where id=?", (int(wert), konto))
+        self.db.commit()
+
+    def tiefste_uid(self, ordner: int) -> int | None:
+        r = self.db.execute("select (select tief from ordner where id=?), (select min(uid) from nachrichten where ordner=?)", (ordner, ordner)).fetchone()
+        werte = [w for w in r if w is not None]
+        return min(werte) if werte else None
+
+    def tief_setzen(self, ordner: int, uid: int):
+        self.db.execute("update ordner set tief=? where id=?", (uid, ordner))
 
     # ----- Nachrichten -----
     def hoechste_uid(self, ordner: int) -> int:
@@ -132,14 +154,15 @@ class Speicher:
         bed = self.ALLE[art][0]
         return self.db.execute(
             f"select {self._SPALTEN}substr(n.text, 1, 160) as vorschau from nachrichten n join ordner o on o.id = n.ordner "
-            f"join konten k on k.id = n.konto where {bed} order by n.datum desc limit ? offset ?", (grenze, ab)).fetchall()
+            f"join konten k on k.id = n.konto where k.gemeinsam = 1 and {bed} order by n.datum desc limit ? offset ?", (grenze, ab)).fetchall()
 
     def sammel_zaehler(self):
         """Ungelesen und Gesamtzahl je gemeinsamer Ansicht."""
         aus = {}
         for art, (bed, _) in self.ALLE.items():
             aus[art] = tuple(self.db.execute(
-                f"select count(*), coalesce(sum(1 - n.gelesen), 0) from nachrichten n join ordner o on o.id = n.ordner where {bed}").fetchone())
+                f"select count(*), coalesce(sum(1 - n.gelesen), 0) from nachrichten n join ordner o on o.id = n.ordner "
+                f"join konten k on k.id = n.konto where k.gemeinsam = 1 and {bed}").fetchone())
         return aus
 
     def suchen(self, eingabe: str, konto: int | None = None, grenze: int = 300):
@@ -153,10 +176,12 @@ class Speicher:
         if konto:
             sql += " and n.konto = ?"
             arg.append(konto)
+        else:
+            sql += " and k.gemeinsam = 1"
         return self.db.execute(sql + " order by bm25(suche, 8.0, 3.0, 1.0) limit ?", (*arg, grenze)).fetchall()
 
     def heute(self, seit: int, grenze: int = 60):
         """Mails seit einem Zeitpunkt für die KI-Übersicht, ungelesene zuerst."""
         return self.db.execute(
-            "select id, von, von_adresse, betreff, datum, gelesen, substr(text, 1, 600) as text from nachrichten "
-            "where datum >= ? order by gelesen asc, datum desc limit ?", (seit, grenze)).fetchall()
+            "select n.id, n.von, n.von_adresse, n.betreff, n.datum, n.gelesen, substr(n.text, 1, 600) as text from nachrichten n "
+            "join konten k on k.id = n.konto where k.ki = 1 and n.datum >= ? order by n.gelesen asc, n.datum desc limit ?", (seit, grenze)).fetchall()

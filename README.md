@@ -5,8 +5,12 @@ die Volltextsuche (FTS5) braucht kein Netz und antwortet in Millisekunden.
 
 ![Posteingang mit Leser](docs/mail.png)
 
-## Was es heute kann (Version 0.2)
+## Was es heute kann (Version 0.3)
 
+- **Kalender** (Strg+T): Monatsansicht mit Terminen im Tag, „📅 Termin" legt aus der geöffneten Mail einen Termin an (Datum und Uhrzeit
+  werden erkannt, Einladungen `.ics` übernommen), Erinnerungen als Systemmeldung, solange das Programm läuft. Termine bleiben lokal.
+- **Ältere Mails** werden nach jedem Abruf in kleinen Stücken rückwärts nachgeladen (ohne Spam, Papierkorb, „Alle Nachrichten").
+- **Konten-Schalter:** pro Konto „in Alle Konten zeigen" und „KI darf lesen".
 - **Gemeinsamer Posteingang:** Mit mehreren Konten ist „Alle Konten“ die Startansicht: Posteingang, Ungelesen, Markiert und Gesendet über
   alle Konten, jede Mail mit Konto-Etikett. Die Suche läuft dann über alle Konten. Antworten gehen vom Konto, das die Mail bekam.
 - **Bilder auf Wunsch:** Knopf „🖼 Mit Bildern" lädt die Bilder dieser einen Mail (aus der Mail selbst oder einmalig aus dem Netz, nie aus
@@ -54,7 +58,7 @@ python3 -m unittest discover -s tests
 
 - Anmeldung mit Microsoft über OAuth
 - Ein Posteingang für Teams, Telegram und Slack
-- Kalender, Termine aus Mails, Personenansicht
+- Kalender-Abgleich mit Google/CalDAV, Serientermine, Personenansicht
 - Entwürfe, Unterordner, Konversationen, Anhänge beim Schreiben
 - Ende-zu-Ende-Verschlüsselung (PGP, S/MIME)
 - Antwortentwürfe und Spam-Vorschläge durch die KI
