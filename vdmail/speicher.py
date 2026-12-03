@@ -49,6 +49,8 @@ class Speicher:
         for sp in ("gemeinsam", "ki"):  # Schalter pro Konto
             if sp not in spalten:
                 self.db.execute(f"alter table konten add column {sp} integer not null default 1")
+        if "kalender" not in spalten:
+            self.db.execute("alter table konten add column kalender integer not null default 0")
         if "tief" not in {r[1] for r in self.db.execute("pragma table_info(ordner)")}:
             self.db.execute("alter table ordner add column tief integer")
         self.termine = Termine(self.db)

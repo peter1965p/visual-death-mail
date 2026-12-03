@@ -94,6 +94,16 @@ class TerminDialog(QDialog):
             self.erinnern.addItem(name, minuten)
         self.erinnern.setCurrentIndex(max(0, self.erinnern.findData(vorgabe.get("erinnern", 15))))
         self.notiz = QPlainTextEdit(vorgabe.get("notiz") or "")
+        self.kal = QComboBox()
+        liste = [] if tid else termine.kalender_liste()
+        for k in liste:
+            self.kal.addItem(k["name"], k["id"])
+        self.kal.addItem("nur hier (nicht zu Google)", None)
+        if liste:
+            f.addRow("Kalender", self.kal)
+        else:
+            self.kal.hide()
+            self.kal.setCurrentIndex(self.kal.count() - 1)
         for name, w in (("Was", self.titel), ("Beginn", self.beginn), ("Ende", self.ende), ("", self.ganztag), ("Wo", self.ort),
                         ("Wer", self.wer), ("Erinnern", self.erinnern), ("Notiz", self.notiz)):
             f.addRow(name, w)
@@ -139,7 +149,8 @@ class TerminDialog(QDialog):
         self.termine.speichern({"titel": self.titel.text().strip() or "(ohne Titel)", "beginn": int(b.timestamp()),
                                 "ende": int(max(b, e).timestamp()), "ganztag": int(ganz), "ort": self.ort.text().strip(),
                                 "wer": self.wer.text().strip(), "notiz": self.notiz.toPlainText(), "erinnern": self.erinnern.currentData(),
-                                "uid": self.vorgabe.get("uid"), "mail": self.vorgabe.get("mail")}, self.tid)
+                                "uid": self.vorgabe.get("uid"), "mail": self.vorgabe.get("mail"),
+                                "gkal": None if self.tid else self.kal.currentData()}, self.tid)
         self.accept()
 
 
@@ -194,6 +205,7 @@ class Kalender(QDialog):
     def __init__(self, parent, termine):
         super().__init__(parent)
         self.termine = termine
+        self.nach_aenderung = lambda: None
         self.setStyleSheet(parent.styleSheet() + STIL if parent else STIL)
         self.setWindowTitle("Kalender – Visual Death Mail")
         self.resize(1100, 700)
@@ -239,8 +251,10 @@ class Kalender(QDialog):
         b = int(datetime(tag.year, tag.month, tag.day, stunde).timestamp())
         if TerminDialog(self, self.termine, {"beginn": b, "ende": b + 3600}).exec():
             self.laden()
+            self.nach_aenderung()
 
     def bearbeiten(self, it):
         t = it.data(Qt.ItemDataRole.UserRole)
         if TerminDialog(self, self.termine, t, t["id"]).exec():
             self.laden()
+            self.nach_aenderung()

@@ -460,8 +460,9 @@ class Projektplan(Flaeche):
 
 class Planung(QWidget):
     """Die Seite im Hauptfenster: Woche, Monat und Projekte, oben „← Mails"."""
-    def __init__(self, speicher, zurueck):
+    def __init__(self, speicher, zurueck, abgleich=lambda: None):
         super().__init__()
+        self.abgleich = abgleich
         self.setObjectName("planung")
         self.s = speicher
         self.setStyleSheet(f"""QWidget#planung {{ background: {GRUND}; }} QLabel {{ color: {TEXT}; }}
@@ -479,6 +480,10 @@ class Planung(QWidget):
         oben.addSpacing(14)
         oben.addWidget(self.titel)
         oben.addStretch()
+        self.sync = QPushButton("⟳  Google abgleichen")
+        self.sync.clicked.connect(lambda _=False: self.abgleich())
+        oben.addWidget(self.sync)
+        oben.addSpacing(16)
         self.gruppe = QButtonGroup(self)
         for i, name in enumerate(("Woche", "Monat", "Projekte")):
             b = QPushButton(name)
@@ -493,10 +498,11 @@ class Planung(QWidget):
 
         self.leiste = QStackedWidget()
         self.leiste.setFixedHeight(44)
-        self.woche = Woche(speicher.termine, self.laden)
+        self.woche = Woche(speicher.termine, self.geaendert)
         self.monat = kalender_ansicht.Kalender(None, speicher.termine)
         self.monat.setWindowFlags(Qt.WindowType.Widget)
         self.plan = Projektplan(speicher.planer, self.laden)
+        self.monat.nach_aenderung = lambda: QTimer.singleShot(0, self.abgleich)
         w1 = self._knoepfe((("＋ Termin", self.woche.neu, True), ("‹", lambda: self.woche.blaettern(-1), False),
                             ("Heute", lambda: self.woche.blaettern(0), False), ("›", lambda: self.woche.blaettern(1), False)), self.woche)
         w3 = self._knoepfe((("＋ Aufgabe", self.neue_aufgabe, True), ("＋ Projekt", self.neues_projekt, False),
@@ -545,6 +551,10 @@ class Planung(QWidget):
         self.laden()
         if nr != 1:
             QTimer.singleShot(0, self.stapel.currentWidget().anpassen)
+
+    def geaendert(self):
+        self.laden()
+        self.abgleich()  # Änderung gleich zu Google schieben
 
     def laden(self):
         projekte = self.s.planer.projekte()

@@ -596,3 +596,59 @@ class TestUhrzeit(unittest.TestCase):
         d.titel.setText("x")
         d._speichern()
         self.assertEqual(datetime.fromtimestamp(s.termine.naechste(0)[0]["beginn"]), datetime(2026, 12, 3, 14, 20))
+
+
+class TestKalenderAbgleich(unittest.TestCase):
+    def _google(self):
+        class G:
+            def __init__(self):
+                self.events = {"e1": {"id": "e1", "summary": "Aus Google", "description": "<b>fett</b>",
+                                      "start": {"dateTime": "2026-12-10T10:00:00+01:00"}, "end": {"dateTime": "2026-12-10T11:00:00+01:00"}}}
+                self.rufe = []
+
+            def __call__(self, m, pfad, koerper=None):
+                self.rufe.append((m, pfad.split("?")[0], koerper))
+                if "calendarList" in pfad:
+                    return {"items": [{"id": "k@x", "summary": "ESCN24", "accessRole": "owner"}, {"id": "feier", "summary": "F", "accessRole": "reader"}]}
+                if m == "GET":
+                    return {"items": list(self.events.values())}
+                if m == "POST":
+                    self.events["n1"] = dict(koerper, id="n1")
+                    return {"id": "n1"}
+                if m == "DELETE":
+                    self.events.pop(pfad.split("?")[0].rsplit("/", 1)[1], None)
+                return {}
+        return G()
+
+    def test_beide_richtungen(self):
+        from datetime import datetime, timezone
+        from vdmail import gkalender
+        from vdmail.speicher import Speicher
+        s, g, jetzt = Speicher(":memory:"), self._google(), datetime(2026, 12, 3, tzinfo=timezone.utc)
+        z = gkalender.abgleichen(s.db, 1, g, jetzt)
+        self.assertEqual((z["neu"], z["hoch"]), (1, 0))
+        t = s.db.execute("select * from termine").fetchone()
+        self.assertEqual((t["wer"], t["notiz"], t["schmutzig"]), ("ESCN24", "fett", 0))
+        self.assertEqual(gkalender.abgleichen(s.db, 1, g, jetzt)["geaendert"], 0)
+        # nur der Ort wird geändert: die HTML-Beschreibung bei Google bleibt unangetastet
+        s.termine.speichern(dict(t, ort="Wittlich"), t["id"])
+        g.rufe.clear()
+        gkalender.abgleichen(s.db, 1, g, jetzt)
+        patch = [r for r in g.rufe if r[0] == "PATCH"]
+        self.assertEqual(patch[0][2], {"location": "Wittlich"})
+        # neu hier angelegt
+        b = int(datetime(2026, 12, 11, 9, 0).timestamp())
+        s.termine.speichern({"titel": "Neu hier", "beginn": b, "ende": b + 3600, "gkal": "k@x"})
+        gkalender.abgleichen(s.db, 1, g, jetzt)
+        self.assertIn("n1", g.events)
+        self.assertNotIn(None, g.events["n1"]["start"].values())
+        # hier gelöscht → bei Google weg
+        tid = s.db.execute("select id from termine where gid='e1'").fetchone()[0]
+        s.termine.loeschen(tid)
+        gkalender.abgleichen(s.db, 1, g, jetzt)
+        self.assertNotIn("e1", g.events)
+        # bei Google gelöscht → hier weg; nur-lokale bleiben
+        s.termine.speichern({"titel": "privat", "beginn": b, "ende": b + 60})
+        g.events.clear()
+        gkalender.abgleichen(s.db, 1, g, jetzt)
+        self.assertEqual([r["titel"] for r in s.db.execute("select titel from termine")], ["privat"])
