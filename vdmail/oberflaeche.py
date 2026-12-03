@@ -1,5 +1,6 @@
 """Qt-Oberfläche: drei Spalten (Ordner, Liste, Leser), Suche beim Tippen, KI-Tagesübersicht. Kein Web, keine Browser-Engine."""
 import html
+import re
 import time
 from pathlib import Path
 from datetime import datetime
@@ -901,7 +902,9 @@ class Hauptfenster(QMainWindow):
         d = datetime.fromtimestamp(n["datum"]).strftime("%A, %d. %B %Y, %H:%M") if n["datum"] else ""
         unter = (f'<div style="margin-top:10px;color:#9a9eab"><b style="color:{ORANGE}">{html.escape(n["von"] or "")}</b> '
                  f'&lt;{html.escape(n["von_adresse"] or "")}&gt;<br>an {html.escape(n["an"] or "")} · {d}</div>{anh}')
-        text = html.escape(n["text"] or "(kein Text)")
+        roh_text = (n["text"] or "(kein Text)").replace("\r\n", "\n").replace("\r", "\n").replace("\xa0", " ")
+        roh_text = re.sub(r"[\u200b\u200c\u200d\u034f\u00ad\ufeff]", "", roh_text)
+        text = html.escape(re.sub(r"\n[ \t]*(?:\n[ \t]*)+", "\n\n", roh_text).strip())
         text = self.links(text)
         self.leser.setHtml(self.kopf(html.escape(n["betreff"] or ""), unter) + warn +
                            f'<div style="margin:14px 22px 30px 22px;line-height:1.6;white-space:pre-wrap">{text}</div></body>')
