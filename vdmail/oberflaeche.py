@@ -14,7 +14,7 @@ from PyQt6.QtWidgets import (QSystemTrayIcon, QApplication, QComboBox, QDialog, 
 
 import json
 
-from . import VERSION, ablage, abruf, bilder, einladung, gkalender, google, kalender, kalender_ansicht, karte, ki, mailleser, schluessel, thunderbird
+from . import VERSION, ablage, abruf, aufruf, bilder, einladung, gkalender, google, kalender, kalender_ansicht, karte, ki, mailleser, schluessel, thunderbird
 
 BLAU, ORANGE, GRUEN = "#5aa0e6", "#f5a623", "#39ff14"  # Grün nur für „NEU“
 ICON = Path(__file__).parent / "assets" / "vdmail.svg"
@@ -1302,6 +1302,26 @@ class Hauptfenster(QMainWindow):
             absender = next((k for k in self.s.konten() if k["id"] == n["konto"]), None)  # Antwort geht vom Konto, das die Mail bekam
             self.neue_mail(e["an"], e["betreff"], e["text"], konto=absender)
 
+    def oeffnen(self, ziele):
+        """Von außen übergeben: mailto:-Link öffnet eine neue Mail (gesendet wird erst per Knopf), .ics den Termin-Dialog."""
+        for z in aufruf.ziele(ziele):
+            if z.lower().startswith("mailto:"):
+                self.neue_mail(**aufruf.mailto(z))
+                continue
+            try:
+                with open(z, "rb") as d:
+                    termine = kalender.ics_lesen(d.read(2_000_000).decode("utf-8", "replace"))
+            except OSError as e:
+                self.status(f"Datei nicht lesbar: {e}")
+                continue
+            if not termine:
+                self.status("In der Datei steht kein Termin.")
+            haupt = next((k["id"] for k in self.s.termine.kalender_liste() if k["haupt"]), None)
+            for t in termine[:5]:
+                if kalender_ansicht.TerminDialog(self, self.s.termine, dict(t, gkal=haupt)).exec():
+                    self.status("Termin gespeichert")
+                    self.kalender_abgleichen()
+
     def neue_mail(self, an="", betreff="", text="", konto=None):
         konto = konto or self.konto or next((k for k in self.s.konten() if k["smtp_server"]), None)
         NeueMail(self, an, betreff, text, demo=self.demo, konto=konto).exec()
@@ -1507,13 +1527,14 @@ class Hauptfenster(QMainWindow):
         self.start_ansicht()
 
 
-def starten(speicher, pfad, demo=False, aufnahme=None, still=False):
+def starten(speicher, pfad, demo=False, aufnahme=None, still=False, ziele=()):
     app = QApplication.instance() or QApplication([])
     app.setApplicationName("Visual Death Mail")
     app.setDesktopFileName("visual-death-mail")  # damit Taskleiste und Starter dasselbe Symbol zeigen
     app.setWindowIcon(QIcon(str(ICON)))
     echt = not demo and not aufnahme
-    if echt and ablage.schon_offen():
+    still = still and not ziele
+    if echt and ablage.schon_offen(ziele):
         return 0
     splash = None
     DAUER = 3.5
@@ -1558,6 +1579,8 @@ def starten(speicher, pfad, demo=False, aufnahme=None, still=False):
         f.ablage = ablage.Ablage(f, str(ICON))
         if f.ablage.tray:
             QShortcut(QKeySequence("Ctrl+Q"), f, f.ablage.beenden)
+    if ziele:
+        QTimer.singleShot(200, lambda: f.oeffnen(ziele))
     if not (still and echt and f.ablage.tray):
         f.show()  # ohne Leiste lieber ein sichtbares Fenster als ein unsichtbares Programm
     return app.exec()

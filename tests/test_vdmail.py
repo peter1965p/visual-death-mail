@@ -686,3 +686,11 @@ class TestStartbar(unittest.TestCase):
         import importlib, pkgutil, vdmail
         for m in pkgutil.iter_modules(vdmail.__path__):
             importlib.import_module(f"vdmail.{m.name}")
+
+
+class TestAufruf(unittest.TestCase):
+    def test_mailto_und_ics(self):
+        from vdmail import aufruf
+        m = aufruf.mailto("mailto:a@b.de?subject=Hallo%20du%0D%0ABcc:x@y.de&body=Zeile1%0D%0AZeile2+2&bcc=boese@x.de&attach=/etc/passwd")
+        self.assertEqual(m, {"an": "a@b.de", "betreff": "Hallo du Bcc:x@y.de", "text": "Zeile1\nZeile2+2"})
+        self.assertEqual(aufruf.ziele(["--tray", "mailto:a@b.de", "/etc/passwd", "/gibt/es/nicht.ics"]), ["mailto:a@b.de"])
