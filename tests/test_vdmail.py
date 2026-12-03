@@ -679,3 +679,10 @@ class TestEinladung(unittest.TestCase):
         x.add_alternative(self.ICS, subtype="calendar")
         self.assertEqual(mailleser.lesen(bytes(x))["anhaenge"], ["einladung.ics"])
         self.assertIn(b"UID:abc", mailleser.anhang_holen(bytes(x), 0)[1])
+
+
+class TestStartbar(unittest.TestCase):
+    def test_alle_module_laden(self):
+        import importlib, pkgutil, vdmail
+        for m in pkgutil.iter_modules(vdmail.__path__):
+            importlib.import_module(f"vdmail.{m.name}")
