@@ -158,3 +158,15 @@ def zugriff(adresse: str, holen, post=_post, jetzt=time.time) -> str:
     token, ablauf = erneuern(c["id"], c["secret"], refresh.strip(), post, jetzt)
     _zwischen[adresse] = (token, ablauf)
     return token
+
+
+def client_aus_json(pfad) -> dict:
+    """Liest die von Google heruntergeladene Client-Datei; nur Clients vom Typ „Desktop-App“ passen."""
+    try:
+        d = json.loads(open(pfad, encoding="utf-8").read())
+        c = d["installed"]
+        return {"id": c["client_id"], "secret": c["client_secret"]}
+    except KeyError as e:
+        raise GoogleFehler("Das ist keine Client-Datei vom Typ „Desktop-App“.") from e
+    except (OSError, ValueError, TypeError) as e:
+        raise GoogleFehler("Die Datei ließ sich nicht lesen.") from e

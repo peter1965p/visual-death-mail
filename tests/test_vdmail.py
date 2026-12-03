@@ -464,3 +464,18 @@ class TestDunkel(unittest.TestCase):
         # Blau bleibt blau (Farbton), wird nur heller
         b = bilder._umkehren("#0050d0")
         self.assertTrue(b.startswith("#") and int(b[5:7], 16) > int(b[1:3], 16))
+
+
+class TestClientDatei(unittest.TestCase):
+    def test_nur_desktop(self):
+        import json, tempfile
+        from vdmail import google
+        with tempfile.NamedTemporaryFile("w", suffix=".json") as f:
+            json.dump({"installed": {"client_id": "x.apps.googleusercontent.com", "client_secret": "s"}}, f)
+            f.flush()
+            self.assertEqual(google.client_aus_json(f.name)["id"], "x.apps.googleusercontent.com")
+        with tempfile.NamedTemporaryFile("w", suffix=".json") as f:
+            json.dump({"web": {"client_id": "x", "client_secret": "s"}}, f)
+            f.flush()
+            with self.assertRaises(google.GoogleFehler):
+                google.client_aus_json(f.name)
