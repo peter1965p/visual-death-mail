@@ -15,7 +15,31 @@ ERLAUBT = {"p", "div", "span", "br", "b", "strong", "i", "em", "u", "a", "table"
 WEG_MIT_INHALT = {"script", "style", "head", "title", "iframe", "object", "embed", "form", "noscript", "svg", "video", "audio", "template"}
 ATTRIBUTE = {"href", "alt", "width", "height", "bgcolor", "align", "valign", "colspan", "rowspan", "cellpadding", "cellspacing", "border",
              "color", "face", "size"}
+# Was Qt aus CSS versteht und harmlos ist; alles andere (Positionierung, url(), Animationen …) fällt weg.
+STIL_ERLAUBT = {"color", "background-color", "background", "font-size", "font-weight", "font-style", "font-family", "text-align", "line-height",
+                "padding", "padding-top", "padding-bottom", "padding-left", "padding-right", "margin", "margin-top", "margin-bottom",
+                "margin-left", "margin-right", "width", "height", "text-decoration", "border", "border-top", "border-bottom", "border-left",
+                "border-right", "border-color", "border-width", "border-style", "vertical-align", "white-space", "letter-spacing"}
+LEER = {"br", "img", "hr", "input", "meta", "link", "area", "col", "base", "wbr", "source", "track", "param"}
 MAX_BILD = 4_000_000
+
+
+def stil_filtern(stil: str) -> tuple[str, bool]:
+    """Behält nur harmlose Anweisungen; zweiter Wert: das Element ist unsichtbar (Vorschautext, Platzhalter)."""
+    keep, versteckt = [], False
+    for teil in (stil or "").split(";"):
+        if ":" not in teil:
+            continue
+        k, _, v = teil.partition(":")
+        k, v = k.strip().lower(), v.strip().replace("!important", "").strip()
+        vl = v.lower().replace(" ", "")
+        if (k == "display" and vl == "none") or (k == "visibility" and vl == "hidden") or k == "mso-hide" or (k in ("max-height", "max-width", "height", "width") and vl in ("0", "0px")):
+            versteckt = True
+        if (k == "font-size" and vl in ("0", "0px")) or (k == "opacity" and vl == "0"):
+            versteckt = True
+        if k in STIL_ERLAUBT and "url(" not in vl and "expression" not in vl and "javascript" not in vl:
+            keep.append(f"{k}:{v}")
+    return ";".join(keep), versteckt
 MAX_BILDER = 40
 
 
@@ -32,12 +56,19 @@ class Bereiniger(HTMLParser):
         self.quellen: list[str] = []  # Index = Nummer des Bildes
         self.tracker = 0
         self._skip = 0
+        self._stapel: list[tuple[str, bool]] = []  # offene Elemente; True = hat das Verstecken eingeschaltet
 
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
         if tag in WEG_MIT_INHALT:
             self._skip += 1
+            self._stapel.append((tag, True))
             return
+        stil, versteckt = stil_filtern(a.get("style", ""))
+        if tag not in LEER:
+            self._stapel.append((tag, versteckt))
+            if versteckt:
+                self._skip += 1
         if self._skip or tag not in ERLAUBT:
             return
         if tag == "img":
@@ -59,13 +90,24 @@ class Bereiniger(HTMLParser):
             if k == "href" and not v.strip().lower().startswith(("http://", "https://", "mailto:")):
                 continue
             teile.append(f'{k}="{escape(v, quote=True)}"')
+        if stil and tag != "br":
+            teile.append(f'style="{escape(stil, quote=True)}"')
         self.aus.append(f"<{tag}{' ' if teile else ''}{' '.join(teile)}>")
 
     def handle_endtag(self, tag):
-        if tag in WEG_MIT_INHALT:
-            self._skip = max(0, self._skip - 1)
-        elif not self._skip and tag in ERLAUBT and tag not in ("img", "br", "hr"):
-            self.aus.append(f"</{tag}>")
+        if tag in LEER:
+            return
+        namen = [t for t, _ in self._stapel]
+        if tag not in namen:
+            return
+        while self._stapel:  # schlecht geschachteltes HTML: alles bis zum passenden Element schließen
+            t, versteckt = self._stapel.pop()
+            if versteckt:
+                self._skip = max(0, self._skip - 1)
+            if not self._skip and t in ERLAUBT and t not in WEG_MIT_INHALT:
+                self.aus.append(f"</{t}>")
+            if t == tag:
+                break
 
     def handle_data(self, data):
         if not self._skip:

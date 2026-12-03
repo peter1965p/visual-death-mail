@@ -437,3 +437,18 @@ class TestBilder(unittest.TestCase):
         self.assertTrue(s.ist_vertraut("a@X.de"))
         s.vertrauen_setzen("a@x.de", False)
         self.assertFalse(s.ist_vertraut("a@x.de"))
+
+
+class TestBilderLayout(unittest.TestCase):
+    def test_versteckter_vorschautext_und_stil(self):
+        from vdmail import bilder
+        b = bilder.Bereiniger()
+        b.feed('<div style="display:none;max-height:0">GEHEIM<p>auch weg</p></div><p style="color:#123;position:fixed;background:url(x)">sichtbar</p><td>offen<p>unzu')
+        b.close()
+        h = "".join(b.aus)
+        self.assertNotIn("GEHEIM", h)
+        self.assertNotIn("auch weg", h)
+        self.assertIn("sichtbar", h)
+        self.assertIn("color:#123", h)
+        self.assertNotIn("position", h)
+        self.assertNotIn("url(", h)
