@@ -6,14 +6,14 @@ from pathlib import Path
 from datetime import datetime
 
 from PyQt6.QtCore import QAbstractListModel, QModelIndex, QRect, QRectF, QSize, Qt, QThread, QTimer, QUrl, pyqtSignal
-from PyQt6.QtGui import QIcon, QLinearGradient, QPainterPath, QPixmap, QColor, QDesktopServices, QFont, QFontMetrics, QKeySequence, QPainter, QPen, QShortcut
+from PyQt6.QtGui import QImage, QTextDocument, QIcon, QLinearGradient, QPainterPath, QPixmap, QColor, QDesktopServices, QFont, QFontMetrics, QKeySequence, QPainter, QPen, QShortcut
 from PyQt6.QtWidgets import (QApplication, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem,
                              QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QStyledItemDelegate, QTextBrowser,
                              QVBoxLayout, QWidget, QFormLayout, QFileDialog)
 
 import json
 
-from . import VERSION, abruf, google, ki, mailleser, schluessel, thunderbird
+from . import VERSION, abruf, bilder, google, ki, mailleser, schluessel, thunderbird
 
 BLAU, ORANGE, GRUEN = "#5aa0e6", "#f5a623", "#39ff14"  # Grün nur für „NEU“
 ICON = Path(__file__).parent / "assets" / "vdmail.svg"
@@ -245,6 +245,33 @@ class AnhangThread(QThread):
             self.fertig.emit(name, inhalt, "")
         except Exception as e:  # noqa: BLE001
             self.fertig.emit("", b"", str(e)[:200])
+
+
+class BilderThread(QThread):
+    """Holt die Mail, bereinigt das HTML und lädt die Bilder (nur auf Wunsch oder bei vertrauten Absendern)."""
+    fertig = pyqtSignal(int, str, object, int, str)
+
+    def __init__(self, pfad, nid):
+        super().__init__()
+        self.pfad, self.nid = pfad, nid
+
+    def run(self):
+        from .speicher import Speicher
+        try:
+            s = Speicher(self.pfad)
+            n = s.db.execute("select n.uid, n.konto, o.name from nachrichten n join ordner o on o.id = n.ordner where n.id=?", (self.nid,)).fetchone()
+            k = s.db.execute("select * from konten where id=?", (n["konto"],)).fetchone()
+            imap = imap_fuer(k)
+            try:
+                roh = abruf.roh_holen(imap, n["name"], n["uid"])
+            finally:
+                imap.logout()
+            html_, quellen, cids, tracker = bilder.aufbereiten(roh)
+            if html_ is None:
+                return self.fertig.emit(self.nid, "", {}, 0, "Diese Mail hat nur Text, es gibt keine Bilder.")
+            self.fertig.emit(self.nid, html_, bilder.bilder_holen(quellen, cids), tracker, "")
+        except Exception as e:  # noqa: BLE001
+            self.fertig.emit(self.nid, "", {}, 0, str(e)[:200])
 
 
 class AbrufThread(QThread):
@@ -621,6 +648,8 @@ class Hauptfenster(QMainWindow):
         self.ordner = None
         self.modell = ListenModell()
         self.ki_text = ""
+        self.kopf_html = ""
+        self.bilder_thread = None
         grund = QWidget()
         grund.setObjectName("grund")
         self.setCentralWidget(grund)
@@ -701,7 +730,13 @@ class Hauptfenster(QMainWindow):
         self.b_stern.clicked.connect(self.markieren)
         self.b_ungelesen = QPushButton("●  Ungelesen")
         self.b_ungelesen.clicked.connect(self.ungelesen)
-        for b in (self.b_antwort, self.b_stern, self.b_ungelesen):
+        self.b_bilder = QPushButton("🖼  Mit Bildern")
+        self.b_bilder.setToolTip("Lädt die Bilder dieser Mail und zeigt sie an (Tracking-Pixel bleiben blockiert)")
+        self.b_bilder.clicked.connect(lambda _=False: self.bilder_laden())
+        self.b_traut = QPushButton("🛡  Absender vertrauen")
+        self.b_traut.setToolTip("Bilder dieses Absenders künftig automatisch zeigen")
+        self.b_traut.clicked.connect(self.vertrauen_umschalten)
+        for b in (self.b_antwort, self.b_stern, self.b_ungelesen, self.b_bilder, self.b_traut):
             b.setEnabled(False)
             leiste.addWidget(b)
         leiste.addStretch()
@@ -890,6 +925,10 @@ class Hauptfenster(QMainWindow):
             self.s.lesen_setzen(n["id"], True)
         for b in (self.b_antwort, self.b_stern, self.b_ungelesen):
             b.setEnabled(True)
+        vertraut = self.s.ist_vertraut(n["von_adresse"])
+        self.b_bilder.setEnabled(not self.demo)
+        self.b_traut.setEnabled(bool(n["von_adresse"]))
+        self.b_traut.setText("🛡  Vertraut ✓" if vertraut else "🛡  Absender vertrauen")
         warn = ""
         if n["tracker"]:
             warn = ('<div style="margin:12px 22px 0 22px;padding:8px 14px;background:#3f2a12;border-radius:8px;color:#f5a623">'
@@ -906,9 +945,49 @@ class Hauptfenster(QMainWindow):
         roh_text = re.sub(r"[\u200b\u200c\u200d\u034f\u00ad\ufeff]", "", roh_text)
         text = html.escape(re.sub(r"\n[ \t]*(?:\n[ \t]*)+", "\n\n", roh_text).strip())
         text = self.links(text)
-        self.leser.setHtml(self.kopf(html.escape(n["betreff"] or ""), unter) + warn +
-                           f'<div style="margin:14px 22px 30px 22px;line-height:1.6;white-space:pre-wrap">{text}</div></body>')
+        self.kopf_html = self.kopf(html.escape(n["betreff"] or ""), unter) + warn
+        self.leser.setHtml(self.kopf_html + f'<div style="margin:14px 22px 30px 22px;line-height:1.6;white-space:pre-wrap">{text}</div></body>')
         self.ordner_titel_aktualisieren()
+        if vertraut and not self.demo:
+            self.bilder_laden(still=True)
+
+    def bilder_laden(self, still=False):
+        z = self.aktuelle()
+        if not z or self.demo:
+            return
+        self.status("Bilder werden geholt …")
+        self.bilder_thread = BilderThread(self.pfad, z["id"])
+        self.bilder_thread.fertig.connect(lambda *a, st=still: self.bilder_fertig(*a, still=st))
+        self.bilder_thread.start()
+
+    def bilder_fertig(self, nid, html_, daten, tracker, fehler, still=False):
+        z = self.aktuelle()
+        if not z or z["id"] != nid:
+            return  # inzwischen eine andere Mail geöffnet
+        if fehler:
+            return self.status(fehler if not still else f"Bilder nicht geholt: {fehler}")
+        doc = self.leser.document()
+        for i, d in daten.items():
+            img = QImage()
+            if img.loadFromData(d):
+                if img.width() > 640:
+                    img = img.scaledToWidth(640, Qt.TransformationMode.SmoothTransformation)
+                doc.addResource(QTextDocument.ResourceType.ImageResource, QUrl(f"vdbild:{i}"), img)
+        hinweis = f" · {tracker} Tracking-Pixel blockiert" if tracker else ""
+        self.leser.setHtml(self.kopf_html + '<div style="margin:14px 22px 30px 22px"><table width="100%" cellpadding="14" cellspacing="0">'
+                           f'<tr><td bgcolor="#ffffff" style="color:#202124">{html_}</td></tr></table></div></body>')
+        self.status(f"{len(daten)} Bilder geladen{hinweis}")
+
+    def vertrauen_umschalten(self):
+        z = self.aktuelle()
+        if not z or not z["von_adresse"]:
+            return
+        neu = not self.s.ist_vertraut(z["von_adresse"])
+        self.s.vertrauen_setzen(z["von_adresse"], neu)
+        self.b_traut.setText("🛡  Vertraut ✓" if neu else "🛡  Absender vertrauen")
+        self.status(f"Bilder von {z['von_adresse']} werden künftig automatisch gezeigt" if neu else "Vertrauen entzogen")
+        if neu:
+            self.bilder_laden()
 
     @staticmethod
     def links(text: str) -> str:

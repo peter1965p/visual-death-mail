@@ -14,6 +14,7 @@ create table if not exists nachrichten (
     gelesen integer not null default 0, markiert integer not null default 0, text text, anhaenge text default '',
     tracker integer not null default 0, unique(ordner, uid));
 create index if not exists nachrichten_datum on nachrichten(ordner, datum desc);
+create table if not exists vertraut (adresse text primary key);
 create virtual table if not exists suche using fts5(betreff, von, text, content='nachrichten', content_rowid='id',
     tokenize='unicode61 remove_diacritics 2');
 create trigger if not exists n_neu after insert on nachrichten begin
@@ -101,6 +102,16 @@ class Speicher:
 
     def nachricht(self, nid: int):
         return self.db.execute("select * from nachrichten where id=?", (nid,)).fetchone()
+
+    def ist_vertraut(self, adresse: str) -> bool:
+        return bool(adresse) and self.db.execute("select 1 from vertraut where adresse=?", (adresse.lower(),)).fetchone() is not None
+
+    def vertrauen_setzen(self, adresse: str, wert: bool):
+        if wert:
+            self.db.execute("insert or ignore into vertraut(adresse) values (?)", (adresse.lower(),))
+        else:
+            self.db.execute("delete from vertraut where adresse=?", (adresse.lower(),))
+        self.db.commit()
 
     def lesen_setzen(self, nid: int, gelesen: bool = True):
         self.db.execute("update nachrichten set gelesen=? where id=?", (int(gelesen), nid))
