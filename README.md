@@ -9,6 +9,9 @@ die Volltextsuche (FTS5) braucht kein Netz und antwortet in Millisekunden.
 
 - **Gemeinsamer Posteingang:** Mit mehreren Konten ist „Alle Konten“ die Startansicht: Posteingang, Ungelesen, Markiert und Gesendet über
   alle Konten, jede Mail mit Konto-Etikett. Die Suche läuft dann über alle Konten. Antworten gehen vom Konto, das die Mail bekam.
+- **Bilder auf Wunsch:** Knopf „🖼 Mit Bildern" lädt die Bilder dieser einen Mail (aus der Mail selbst oder einmalig aus dem Netz, nie aus
+  dem Heimnetz), das HTML wird vorher bereinigt (keine Skripte, Formulare, fremden Stile). Winzige Tracking-Pixel bleiben blockiert.
+  „Absender vertrauen" zeigt Bilder dieses Absenders künftig automatisch.
 - **Anhänge speichern:** Anklicken, das Programm holt die Mail bei Bedarf vom Server und fragt, wohin die Datei soll.
 - **STARTTLS:** IMAP auf Port 143 und SMTP auf 587 werden erst verschlüsselt, dann wird angemeldet. Unverschlüsselt meldet sich nie etwas an.
 - **Startbild** mit Pinguin und Fortschrittsbalken, eigenes Symbol (Tux mit Papierflieger).

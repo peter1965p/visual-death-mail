@@ -387,3 +387,53 @@ class TestAnhangUndStarttls(unittest.TestCase):
             klar.return_value.login.assert_called_once()
             abruf.smtp_verbinden("h", "u", "k", port=465)
             ssl_.assert_called_once()
+
+
+class TestBilder(unittest.TestCase):
+    def _mail(self):
+        from email.message import EmailMessage
+        m = EmailMessage()
+        m["From"], m["To"], m["Subject"] = "a@x.de", "b@y.de", "Jobs"
+        m.set_content("nur text")
+        m.add_alternative('<html><head><style>x{}</style></head><body onload="x()"><script>alert(1)</script><p style="background:url(http://e/x)">Hallo</p>'
+                          '<img src="cid:logo1" width="100"><img src="http://t.example/pixel.gif" width="1" height="1">'
+                          '<img src="https://c.example/a.png"><a href="javascript:x()">böse</a><a href="https://ok.example">gut</a>'
+                          '<form action="x"><input></form></body></html>', subtype="html")
+        m.get_payload()[1].add_related(b"PNGDATA", maintype="image", subtype="png", cid="<logo1>")
+        return m.as_bytes()
+
+    def test_aufbereiten(self):
+        from vdmail import bilder
+        h, q, cids, tracker = bilder.aufbereiten(self._mail())
+        self.assertNotIn("script", h)
+        self.assertNotIn("alert", h)
+        self.assertNotIn("url(", h)
+        self.assertNotIn("javascript", h)
+        self.assertNotIn("<form", h)
+        self.assertEqual(q, ["cid:logo1", "https://c.example/a.png"])
+        self.assertEqual(tracker, 1)
+        self.assertEqual(cids["logo1"], b"PNGDATA")
+        self.assertIn('href="https://ok.example"', h)
+        self.assertEqual(bilder.bilder_holen(["cid:logo1"], cids), {0: b"PNGDATA"})
+
+    def test_nur_text_hat_kein_html(self):
+        from email.message import EmailMessage
+        from vdmail import bilder
+        m = EmailMessage()
+        m.set_content("x")
+        self.assertIsNone(bilder.aufbereiten(m.as_bytes())[0])
+
+    def test_kein_heimnetz(self):
+        from vdmail import bilder
+        self.assertIsNone(bilder.herunterladen("http://127.0.0.1:1/a.png"))
+        self.assertIsNone(bilder.herunterladen("http://192.168.1.1/a.png"))
+        self.assertIsNone(bilder.herunterladen("file:///etc/passwd"))
+
+    def test_vertrauen(self):
+        from vdmail.speicher import Speicher
+        s = Speicher(":memory:")
+        self.assertFalse(s.ist_vertraut("A@x.de"))
+        s.vertrauen_setzen("A@x.de", True)
+        self.assertTrue(s.ist_vertraut("a@X.de"))
+        s.vertrauen_setzen("a@x.de", False)
+        self.assertFalse(s.ist_vertraut("a@x.de"))
