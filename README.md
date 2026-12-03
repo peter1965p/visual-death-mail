@@ -5,10 +5,12 @@ die Volltextsuche (FTS5) braucht kein Netz und antwortet in Millisekunden.
 
 ![Posteingang mit Leser](docs/mail.png)
 
-## Was es heute kann (Version 0.5)
+## Was es heute kann (Version 0.6)
 
 - **Kalender & Planer im Netzplan-Stil,** im selben Fenster: Wochenplan mit Tageszonen (Termin auf einen anderen Tag ziehen), Projektplan mit
   Offen / In Arbeit / Fertig (Karte ziehen, blauen Ring auf eine andere Karte ziehen = „erst, dann"), laufende Punkte, Zoom.
+- **Termineinladungen:** Mails mit Termin zeigen eine Karte mit Zusagen / Vielleicht / Absagen. Zusage trägt den Termin ein (auch nach Google)
+  und schickt die Antwort an den Einladenden; Termine ohne Rückfrage lassen sich direkt „In den Kalender“ legen.
 - **Google-Kalender-Abgleich** in beide Richtungen (alle 5 Minuten, nach Änderungen und per Knopf). Verbinden unter den Konto-Schaltern mit
   „📅 Kalender verbinden“. Zu Google gehen nur hier geänderte Felder, Einladungen werden nie verschickt. Zeitraum: 90 Tage zurück bis 400 Tage voraus.
 - **Kalender** (Strg+T): Monatsansicht mit Terminen im Tag, „📅 Termin" legt aus der geöffneten Mail einen Termin an (Datum und Uhrzeit

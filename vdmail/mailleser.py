@@ -69,6 +69,14 @@ def html_zu_text(html: str) -> tuple[str, bool]:
     return p.text(), p.tracker
 
 
+def anhang_teile(m) -> list:
+    """Anhänge; dazu eine Einladung, die nur als zweite Darstellung im Mailtext steckt (steht hinten, damit Nummern stabil bleiben)."""
+    teile = list(m.iter_attachments())
+    if not any(t.get_content_type() in ("text/calendar", "application/ics") or (t.get_filename() or "").lower().endswith(".ics") for t in teile):
+        teile += [t for t in m.walk() if t.get_content_type() == "text/calendar" and t not in teile][:1]
+    return teile
+
+
 def lesen(roh: bytes) -> dict:
     """Zerlegt eine Mail (RFC 822) in ein Wörterbuch für Speicher und Oberfläche."""
     m = email.message_from_bytes(roh, policy=email.policy.default)
@@ -94,8 +102,8 @@ def lesen(roh: bytes) -> dict:
         if len(text.strip()) < 40 or (text_teil is None):
             text = ht or text
     anhaenge = []
-    for teil in m.iter_attachments():
-        n = teil.get_filename() or f"Anhang ({teil.get_content_type()})"
+    for teil in anhang_teile(m):
+        n = teil.get_filename() or ("einladung.ics" if teil.get_content_type() == "text/calendar" else f"Anhang ({teil.get_content_type()})")
         anhaenge.append(n)
     an = ", ".join(f"{n} <{a}>" if n else a for n, a in getaddresses([str(m.get("To", ""))]))
     return {"msgid": str(m.get("Message-ID", "")).strip(), "von": name or adresse, "von_adresse": adresse, "an": an,
@@ -115,6 +123,6 @@ def antwort_entwurf(n, eigene_adresse: str = "") -> dict:
 def anhang_holen(roh: bytes, nummer: int) -> tuple[str, bytes]:
     """Name und Inhalt des Anhangs Nr. `nummer` (Reihenfolge wie in `lesen`)."""
     m = email.message_from_bytes(roh, policy=email.policy.default)
-    teil = list(m.iter_attachments())[nummer]
+    teil = anhang_teile(m)[nummer]
     name = (teil.get_filename() or f"anhang-{nummer + 1}").replace("/", "_").replace("\\", "_")
     return name, teil.get_payload(decode=True) or b""
