@@ -11,6 +11,7 @@ die Volltextsuche (FTS5) braucht kein Netz und antwortet in Millisekunden.
   Offen / In Arbeit / Fertig (Karte ziehen, blauen Ring auf eine andere Karte ziehen = „erst, dann"), laufende Punkte, Zoom.
 - **Systemleiste:** Pinguin mit orangem Punkt bei ungelesener Post. Schließen versteckt nur das Fenster (Abruf und Erinnerungen laufen weiter),
   Beenden über Rechtsklick oder Strg+Q. Ein zweiter Start holt das vorhandene Fenster nach vorn.
+  Mit `--tray` (z. B. im Autostart) startet es still in der Leiste.
 - **Termineinladungen:** Mails mit Termin zeigen eine Karte mit Zusagen / Vielleicht / Absagen. Zusage trägt den Termin ein (auch nach Google)
   und schickt die Antwort an den Einladenden; Termine ohne Rückfrage lassen sich direkt „In den Kalender“ legen.
 - **Google-Kalender-Abgleich** in beide Richtungen (alle 5 Minuten, nach Änderungen und per Knopf). Verbinden unter den Konto-Schaltern mit
