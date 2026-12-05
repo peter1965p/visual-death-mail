@@ -62,7 +62,7 @@ class Termine:
         return self.zwischen(von, int(datetime.combine(tag + timedelta(days=1), datetime.min.time()).timestamp()))
 
     def naechste(self, ab: int | None = None, grenze: int = 8):
-        return self.db.execute("select * from termine where ende >= ? order by beginn limit ?", (ab or int(time.time()), grenze)).fetchall()
+        return self.db.execute("select * from termine where ende >= ? order by beginn limit ?", (int(time.time()) if ab is None else ab, grenze)).fetchall()
 
     def faellige(self, jetzt: int | None = None):
         """Termine, an die jetzt erinnert werden soll; jeder nur einmal."""

@@ -159,6 +159,21 @@ class Speicher:
             f"select {self._SPALTEN}substr(n.text, 1, 160) as vorschau from nachrichten n join ordner o on o.id = n.ordner "
             f"join konten k on k.id = n.konto where k.gemeinsam = 1 and {bed} order by n.datum desc limit ? offset ?", (grenze, ab)).fetchall()
 
+    def stille(self, konto: int | None = None, grenze: int = 2000):
+        """Mails im Posteingang, die nach den heutigen Regeln keinen Ton auslösen, mit dem auslösenden Wort. Nichts wird verschoben."""
+        from . import todespost
+        bed, arg = ("n.konto = ?", [konto]) if konto else ("k.gemeinsam = 1", [])
+        zeilen = self.db.execute(
+            f"select {self._SPALTEN}n.text from nachrichten n join ordner o on o.id = n.ordner "
+            f"join konten k on k.id = n.konto where upper(o.name) = 'INBOX' and {bed} order by n.datum desc limit ?", (*arg, grenze))
+        aus = []
+        for z in zeilen:
+            wort = todespost.grund(z["betreff"], z["text"])
+            if wort:
+                # ohne Konto-Schildchen, damit der Grund lesbar bleibt
+                aus.append({**{k: z[k] for k in z.keys() if k not in ("text", "konto_name")}, "vorschau": f"stumm wegen: {wort}"})
+        return aus
+
     def sammel_zaehler(self):
         """Ungelesen und Gesamtzahl je gemeinsamer Ansicht."""
         aus = {}
