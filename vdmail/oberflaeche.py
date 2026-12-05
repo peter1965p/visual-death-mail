@@ -14,7 +14,7 @@ from PyQt6.QtWidgets import (QSystemTrayIcon, QApplication, QComboBox, QDialog, 
 
 import json
 
-from . import VERSION, ablage, abruf, aufruf, bilder, einladung, gkalender, google, kalender, kalender_ansicht, karte, ki, mailleser, schluessel, thunderbird
+from . import VERSION, ablage, abruf, aufruf, bilder, einladung, gkalender, google, kalender, kalender_ansicht, karte, ki, mailleser, schluessel, thunderbird, todespost
 
 BLAU, ORANGE, GRUEN = "#5aa0e6", "#f5a623", "#39ff14"  # Grün nur für „NEU“
 ICON = Path(__file__).parent / "assets" / "vdmail.svg"
@@ -1354,6 +1354,7 @@ class Hauptfenster(QMainWindow):
         ids = [k["id"] for k in self.s.konten() if k["imap_server"]]
         if self.demo or not ids or (self.abruf_thread and self.abruf_thread.isRunning()):
             return
+        self.vor_abruf = todespost.hoechste_id(self.s.db)
         self.abruf_thread = AbrufThread(self.pfad, ids)
         self.abruf_thread.stand.connect(self.status)
         self.abruf_thread.neues.connect(self.auffrischen_planen)
@@ -1366,6 +1367,8 @@ class Hauptfenster(QMainWindow):
             return self.status(f"Abruf fehlgeschlagen: {fehler}")
         self.status((f"Abruf fertig: {neu} neue Mails" if neu else "Abruf fertig: nichts Neues") + (f" · Probleme: {fehler}" if fehler else ""))
         self.auffrischen()
+        if neu and self.einst.value("todespost", "1") == "1" and todespost.anlass(self.s.db, self.vor_abruf):
+            todespost.spielen()
         if not (self.nachlade_thread and self.nachlade_thread.isRunning()):
             self.nachlade_thread = NachladeThread(self.pfad)
             self.nachlade_thread.stand.connect(self.status)

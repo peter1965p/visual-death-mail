@@ -6,6 +6,8 @@ from PyQt6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
+from . import todespost
+
 KANAL = "visual-death-mail"
 
 
@@ -44,6 +46,11 @@ class Ablage(QObject):
                 menue.addSeparator()
             else:
                 menue.addAction(text).triggered.connect(lambda _=False, z=ziel: z())
+        ton = menue.addAction("Todespost-Ton")
+        ton.setCheckable(True)
+        ton.setChecked(self.f.einst.value("todespost", "1") == "1")
+        ton.toggled.connect(lambda an: (self.f.einst.setValue("todespost", "1" if an else "0"), an and todespost.spielen()))
+        menue.insertAction(menue.actions()[-3], ton)
         self.menue = menue
         self.tray.setContextMenu(menue)
         self.tray.activated.connect(self._klick)
