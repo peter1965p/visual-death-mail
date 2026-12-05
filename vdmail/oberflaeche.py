@@ -1,4 +1,6 @@
 """Qt-Oberfläche: drei Spalten (Ordner, Liste, Leser), Suche beim Tippen, KI-Tagesübersicht. Kein Web, keine Browser-Engine."""
+import sys
+import os
 import html
 import re
 import subprocess
@@ -14,7 +16,7 @@ from PyQt6.QtWidgets import (QSystemTrayIcon, QApplication, QComboBox, QDialog, 
 
 import json
 
-from . import VERSION, ablage, abruf, aufruf, bilder, einladung, gkalender, google, kalender, kalender_ansicht, karte, ki, mailleser, schluessel, thunderbird, todespost
+from . import VERSION, ablage, abruf, aufruf, bilder, einladung, gkalender, google, kalender, kalender_ansicht, karte, ki, mailleser, schluessel, thunderbird, todespost, update_ui
 
 BLAU, ORANGE, GRUEN = "#5aa0e6", "#f5a623", "#39ff14"  # Grün nur für „NEU“
 ICON = Path(__file__).parent / "assets" / "vdmail.svg"
@@ -1595,4 +1597,10 @@ def starten(speicher, pfad, demo=False, aufnahme=None, still=False, ziele=()):
         QTimer.singleShot(200, lambda: f.oeffnen(ziele))
     if not (still and echt and f.ablage.tray):
         f.show()  # ohne Leiste lieber ein sichtbares Fenster als ein unsichtbares Programm
-    return app.exec()
+    if echt and f.einst.value("update_pruefen", "1") == "1":
+        QTimer.singleShot(5000, lambda: update_ui.suchen(f))
+    ergebnis = app.exec()
+    if getattr(f, "neustart", False):  # nach dem Update: denselben Start mit dem neuen Code
+        os.environ["PYTHONPATH"] = str(Path(__file__).resolve().parent.parent)
+        os.execv(sys.executable, [sys.executable, "-m", "vdmail", *(["--tray"] if still else [])])
+    return ergebnis

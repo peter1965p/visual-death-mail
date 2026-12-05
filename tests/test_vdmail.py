@@ -256,6 +256,61 @@ class TodespostRegeln(unittest.TestCase):
                      "Wir bedauern", "Wir können Sie nicht weiter berücksichtigen"):
             self.assertTrue(stumm("", text), text)
 
+class TestUpdate(unittest.TestCase):
+    def test_nur_neuere_version(self):
+        from vdmail import update
+        antwort = lambda _: json.dumps({"tag_name": "v0.10.0", "assets": []}).encode()
+        self.assertEqual(update.pruefen(antwort, "0.9.0")["version"], "v0.10.0")
+        self.assertIsNone(update.pruefen(antwort, "0.10.0"))
+
+    def test_paket_nur_mit_passender_pruefsumme(self):
+        import hashlib, io, tarfile, tempfile
+        from pathlib import Path
+        from vdmail import update
+        puffer = io.BytesIO()
+        with tarfile.open(fileobj=puffer, mode="w:gz") as tar:
+            info = tarfile.TarInfo("VisualDeathMail/vdmail/__main__.py")
+            info.size = 3
+            tar.addfile(info, io.BytesIO(b"neu"))
+        paket = puffer.getvalue()
+        with tempfile.TemporaryDirectory() as tmp:
+            ort = Path(tmp)
+            (ort / "vdmail").mkdir()
+            (ort / "vdmail" / "__main__.py").write_text("alt")
+            with self.assertRaises(RuntimeError):
+                update.paket_einspielen(paket, "0" * 64 + "  " + update.PAKET, ort)
+            self.assertEqual((ort / "vdmail" / "__main__.py").read_text(), "alt")
+            update.paket_einspielen(paket, hashlib.sha256(paket).hexdigest() + "  " + update.PAKET, ort)
+            self.assertEqual((ort / "vdmail" / "__main__.py").read_text(), "neu")
+
+    def test_git_ordner_nur_vorwaerts_und_ohne_eigene_aenderungen(self):
+        import subprocess, tempfile
+        from pathlib import Path
+        from vdmail import update
+        with tempfile.TemporaryDirectory() as tmp:
+            quelle, ziel = Path(tmp) / "quelle", Path(tmp) / "ziel"
+
+            def git(ort, *a):
+                subprocess.run(["git", "-C", str(ort), "-c", "user.name=t", "-c", "user.email=t@example.org",
+                                "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", *a], check=True, capture_output=True)
+
+            quelle.mkdir()
+            git(quelle, "init", "-q", "-b", "main")
+            (quelle / "a").write_text("eins")
+            git(quelle, "add", "a")
+            git(quelle, "commit", "-qm", "eins")
+            git(Path(tmp), "clone", "-q", str(quelle), str(ziel))
+            (quelle / "a").write_text("zwei")
+            git(quelle, "commit", "-qam", "zwei")
+            git(quelle, "tag", "v9.0.0")
+            (ziel / "a").write_text("meins")
+            with self.assertRaises(RuntimeError):
+                update.git_einspielen("v9.0.0", ziel)
+            self.assertEqual((ziel / "a").read_text(), "meins")
+            git(ziel, "checkout", "-q", "a")
+            update.git_einspielen("v9.0.0", ziel)
+            self.assertEqual((ziel / "a").read_text(), "zwei")
+
 if __name__ == "__main__":
     unittest.main()
 
