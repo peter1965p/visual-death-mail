@@ -5,7 +5,7 @@ die Volltextsuche (FTS5) braucht kein Netz und antwortet in Millisekunden.
 
 ![Posteingang mit Leser](docs/mail.png)
 
-## Was es heute kann (Version 0.8)
+## Was es heute kann (Version 0.9)
 
 - **Kalender & Planer im Netzplan-Stil,** im selben Fenster: Wochenplan mit Tageszonen (Termin auf einen anderen Tag ziehen), Projektplan mit
   Offen / In Arbeit / Fertig (Karte ziehen, blauen Ring auf eine andere Karte ziehen = „erst, dann"), laufende Punkte, Zoom.
