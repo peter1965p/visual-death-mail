@@ -220,6 +220,42 @@ class Todespost(unittest.TestCase):
         self.assertFalse(todespost.anlass(db, todespost.hoechste_id(db), jetzt))
         self.assertTrue(todespost.TON.is_file())
 
+class TodespostRegeln(unittest.TestCase):
+    def test_im_zweifel_laut(self):
+        from vdmail.todespost import stumm
+        for text in ("Leider schaffe ich es erst um acht",
+                     "Leider passt Dienstag bei uns nicht, wie wäre Mittwoch zum Gespräch?",
+                     "Wir haben andere Bewerber, laden Sie aber trotzdem zum Interview ein",
+                     "x " * 400 + "Einladung",
+                     "Ihre Abrechnung", "Nebenkostenabrechnung", "Die Berechnung stimmt"):
+            self.assertFalse(stumm("", text), text[:60])
+        self.assertFalse(stumm("Einladung", "Wir bedauern die späte Antwort"))
+
+    def test_beispiele_aus_der_besprechung(self):
+        from vdmail.todespost import stumm
+        self.assertFalse(stumm("", "Leider passt Dienstag nicht, wie wäre Mittwoch zum Gespräch?"))
+        # bewusst laut: Sperrwort gewinnt, auch bei Absage oder Rechnung
+        self.assertFalse(stumm("Ihre Bewerbung", "Vielen Dank für das Gespräch, leider müssen wir absagen"))
+        self.assertFalse(stumm("Ihre Rechnung", "Vertragsnummer 4711"))
+        # bekannte Lücke: ein Beleg ohne Stichwort ertönt
+        self.assertFalse(stumm("Ihr Beleg", "Der Betrag steht im Anhang"))
+
+    def test_ansicht_still_gestellt(self):
+        from vdmail.speicher import Speicher
+        s = Speicher(":memory:")
+        s.db.execute("insert into konten(id, name, adresse) values (1, 'a', 'a@example.org')")
+        s.db.executemany("insert into ordner(id, konto, name) values (?, 1, ?)", [(1, "INBOX"), (2, "Spam")])
+        s.db.executemany("insert into nachrichten(konto, ordner, uid, betreff, datum, text) values (1, ?, ?, ?, 1, '')",
+                         [(1, 1, "Letzte Mahnung"), (1, 2, "Einladung zum Gespräch"), (2, 3, "Rechnung")])
+        self.assertEqual([(z["betreff"], z["vorschau"]) for z in s.stille(1)], [("Letzte Mahnung", "stumm wegen: Mahnung")])
+
+    def test_rechnungen_und_absagen_stumm(self):
+        from vdmail.todespost import stumm
+        for text in ("Ihre Rechnung", "Stromrechnung Dezember", "Letzte Mahnung",
+                     "Wir haben uns für eine andere\nPerson entschieden", "Leider müssen wir Ihnen mitteilen",
+                     "Wir bedauern", "Wir können Sie nicht weiter berücksichtigen"):
+            self.assertTrue(stumm("", text), text)
+
 if __name__ == "__main__":
     unittest.main()
 

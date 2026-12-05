@@ -1032,6 +1032,8 @@ class Hauptfenster(QMainWindow):
 
     def _nachrichten(self, ordner):
         """Mails der Ansicht: ein Ordner eines Kontos oder eine gemeinsame Ansicht über alle Konten."""
+        if ordner == "still":
+            return self.s.stille(None if self.alle or not self.konto else self.konto["id"])
         if isinstance(ordner, str):
             return self.s.sammel(ordner)
         return self.s.nachrichten(ordner)
@@ -1066,6 +1068,13 @@ class Hauptfenster(QMainWindow):
                 self.ordnerliste.addItem(it)
                 if waehle is not None and o["id"] == waehle:
                     zeile = n
+        if self.ordnerliste.count():
+            it = QListWidgetItem("🔇  Still gestellt")
+            it.setData(Qt.ItemDataRole.UserRole, "still")
+            it.setToolTip("Mails im Posteingang, bei denen die Todespost schweigt, mit dem auslösenden Wort")
+            self.ordnerliste.addItem(it)
+            if waehle == "still":
+                zeile = self.ordnerliste.count() - 1
         self.ordnerliste.setCurrentRow(zeile if self.ordnerliste.count() else -1)
         self.ordnerliste.blockSignals(False)
 
