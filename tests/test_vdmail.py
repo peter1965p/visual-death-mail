@@ -196,6 +196,29 @@ class SchluesselTests(unittest.TestCase):
         self.assertNotIn("geheim", " ".join(gesehen[0][0]))
         self.assertEqual(schluessel.holen("a@b.de", run=lauf), "geheim\n")
 
+class Todespost(unittest.TestCase):
+    def test_nur_bei_frischer_post_ohne_rechnung(self):
+        import sqlite3
+        from vdmail import todespost
+        from vdmail.speicher import SCHEMA
+        db = sqlite3.connect(":memory:")
+        db.executescript(SCHEMA)
+        db.execute("insert into konten(id, name, adresse) values (1, 'a', 'a@example.org')")
+        db.executemany("insert into ordner(id, konto, name) values (?, 1, ?)", [(1, "INBOX"), (2, "Spam")])
+
+        def mail(uid, ordner, betreff, datum):
+            db.execute("insert into nachrichten(konto, ordner, uid, betreff, datum, text) values (1, ?, ?, ?, ?, '')",
+                       (ordner, uid, betreff, datum))
+
+        jetzt = 1_000_000
+        mail(1, 1, "Ihre Rechnung", jetzt)
+        mail(2, 2, "Gewinn!", jetzt)
+        mail(3, 1, "alte Post", jetzt - 200_000)
+        self.assertFalse(todespost.anlass(db, 0, jetzt))
+        mail(4, 1, "Grillen am Samstag?", jetzt)
+        self.assertTrue(todespost.anlass(db, 0, jetzt))
+        self.assertFalse(todespost.anlass(db, todespost.hoechste_id(db), jetzt))
+        self.assertTrue(todespost.TON.is_file())
 
 if __name__ == "__main__":
     unittest.main()
