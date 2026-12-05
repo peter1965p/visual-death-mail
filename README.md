@@ -82,3 +82,7 @@ python3 -m unittest discover -s tests
 - Antwortentwürfe und Spam-Vorschläge durch die KI
 
 Die erfundenen Absender und Inhalte im Beispielpostfach sind nicht echt.
+
+## Lizenz
+
+MIT, siehe `LICENSE`. Eingebundene Bibliotheken (u. a. PyQt6, GPL) stehen unter ihren eigenen Lizenzen.
