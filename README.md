@@ -5,7 +5,7 @@ die Volltextsuche (FTS5) braucht kein Netz und antwortet in Millisekunden.
 
 ![Posteingang mit Leser](docs/mail.png)
 
-## Was es heute kann (Version 0.9)
+## Was es heute kann (Version 0.10)
 
 - **Kalender & Planer im Netzplan-Stil,** im selben Fenster: Wochenplan mit Tageszonen (Termin auf einen anderen Tag ziehen), Projektplan mit
   Offen / In Arbeit / Fertig (Karte ziehen, blauen Ring auf eine andere Karte ziehen = „erst, dann"), laufende Punkte, Zoom.
@@ -58,6 +58,13 @@ python3 -m vdmail            # echtes Konto (beim ersten Mal „Konto hinzufüge
 ```
 
 Benötigt: `python-pyqt6`, `libsecret` (für `secret-tool`), optional `claude` (Claude Code) oder `ollama`.
+
+## Updates
+
+Beim Start fragt das Programm bei GitHub nach dem neuesten Release (abschaltbar im Menü der Systemleiste, dort auch „Nach Updates suchen“). Eingespielt wird erst nach deiner Zustimmung, danach startet es neu.
+
+- **Git-Ordner:** holt das Release-Tag und übernimmt es nur vorwärts; bei eigenen Änderungen passiert nichts.
+- **Entpacktes Paket** (`VisualDeathMail-Linux.tar.gz` aus dem Release): Prüfsumme vergleichen, Programmordner ersetzen. Die Prüfsumme schützt vor kaputten Downloads, nicht vor einem übernommenen GitHub-Konto.
 
 ## Tests
 

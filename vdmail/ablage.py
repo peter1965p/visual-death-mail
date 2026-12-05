@@ -2,11 +2,11 @@
 import json
 
 from PyQt6.QtCore import QEvent, QObject, QTimer, Qt
-from PyQt6.QtGui import QColor, QIcon, QPainter, QPixmap
+from PyQt6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
-from . import todespost
+from . import todespost, update_ui
 
 KANAL = "visual-death-mail"
 
@@ -51,6 +51,14 @@ class Ablage(QObject):
         ton.setChecked(self.f.einst.value("todespost", "1") == "1")
         ton.toggled.connect(lambda an: (self.f.einst.setValue("todespost", "1" if an else "0"), an and todespost.spielen()))
         menue.insertAction(menue.actions()[-3], ton)
+        vor = menue.actions()[-2]  # vor der Trennlinie über „Beenden“
+        suche = QAction("Nach Updates suchen", menue)
+        suche.triggered.connect(lambda _=False: (self.zeigen(), update_ui.suchen(self.f, laut=True)))
+        menue.insertAction(vor, suche)
+        auto = QAction("Beim Start nach Updates suchen", menue, checkable=True)
+        auto.setChecked(self.f.einst.value("update_pruefen", "1") == "1")
+        auto.toggled.connect(lambda an: self.f.einst.setValue("update_pruefen", "1" if an else "0"))
+        menue.insertAction(vor, auto)
         self.menue = menue
         self.tray.setContextMenu(menue)
         self.tray.activated.connect(self._klick)
