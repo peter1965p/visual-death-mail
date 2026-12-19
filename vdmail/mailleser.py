@@ -120,9 +120,74 @@ def antwort_entwurf(n, eigene_adresse: str = "") -> dict:
     return {"an": n["von_adresse"], "betreff": betreff, "text": f"\n\n{n['von']} schrieb:\n{zitat}"}
 
 
+def weiterleiten_entwurf(n) -> dict:
+    """Weiterleitung: „Fwd:“-Betreff und die Original-Mail unter einer Kopfzeile; der Empfänger bleibt leer."""
+    betreff = n["betreff"] or ""
+    if not re.match(r"(fwd?|wg)\s*:", betreff, re.I):
+        betreff = "Fwd: " + betreff
+    kopf = f"---------- Weitergeleitete Nachricht ----------\nVon: {n['von']}\nBetreff: {n['betreff'] or ''}\n"
+    return {"an": "", "betreff": betreff, "text": f"\n\n{kopf}\n{n['text'] or ''}"}
+
+
 def anhang_holen(roh: bytes, nummer: int) -> tuple[str, bytes]:
     """Name und Inhalt des Anhangs Nr. `nummer` (Reihenfolge wie in `lesen`)."""
     m = email.message_from_bytes(roh, policy=email.policy.default)
     teil = anhang_teile(m)[nummer]
     name = (teil.get_filename() or f"anhang-{nummer + 1}").replace("/", "_").replace("\\", "_")
     return name, teil.get_payload(decode=True) or b""
+
+
+_URL = re.compile(r"(?:&lt;)?(https?://[^\s<>()]+?)(?:&gt;)?(?=[.,;:!?)]*(?:\s|$|&lt;|<))")
+_MAIL = re.compile(r"(?<![\w@/.-])([\w.+-]+@[\w-]+(?:\.[\w-]+)+)")
+
+
+def text_zu_html(text: str, blau: str = "#5aa0e6", dimm: str = "#9a9eab") -> str:
+    """Macht aus einer reinen Textmail ordentliches HTML: Absätze statt doppelter Leerzeilen, zitierte Zeilen (>) eingerückt und
+    gedämpft, Signatur nach „-- “ gedämpft, Links und Adressen anklickbar (spitze Klammern um Links fallen weg)."""
+    import html as _h
+    text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\xa0", " ")
+    text = re.sub(r"[\u200b\u200c\u200d\u034f\u00ad\ufeff]", "", text)
+
+    def verlinken(zeile: str) -> str:
+        zeile = re.sub(r"\s*<(?:mailto|tel):[^>\s]+>", "", zeile)  # Rest aus der Umwandlung von HTML in Text
+        zeile = _h.escape(zeile, quote=False)
+        zeile = _URL.sub(lambda m: f'<a style="color:{blau}" href="{m.group(1)}">{m.group(1)}</a>', zeile)
+        return _MAIL.sub(lambda m: f'<a style="color:{blau}" href="mailto:{m.group(1)}">{m.group(1)}</a>' if "href" not in m.string[max(0, m.start() - 8):m.start()] else m.group(0), zeile)
+
+    absaetze, jetzt, art = [], [], None  # art: Tiefe der Zitierung (0 = normal) oder "sig"
+
+    def abschliessen():
+        nonlocal jetzt
+        if jetzt:
+            inhalt = "<br>".join(verlinken(z) for z in jetzt)
+            tiefe = art if isinstance(art, int) else 0
+            if art == "sig":
+                absaetze.append(f'<p style="margin:0 0 10px 0;color:{dimm}">{inhalt}</p>')
+            elif tiefe:
+                absaetze.append(f'<p style="margin:0 0 10px {14 * tiefe}px;color:{dimm}">{inhalt}</p>')
+            else:
+                absaetze.append(f'<p style="margin:0 0 10px 0">{inhalt}</p>')
+            jetzt = []
+
+    signatur = False
+    for roh in text.split("\n"):
+        zeile = roh.rstrip()
+        if re.fullmatch(r"-- ?", zeile):
+            abschliessen()
+            signatur, art = True, "sig"
+            continue
+        if not zeile.strip():
+            abschliessen()
+            continue
+        tiefe = 0
+        m = re.match(r"^((?:>\s?)+)", zeile)
+        if m and not signatur:
+            tiefe = m.group(1).count(">")
+            zeile = zeile[m.end():]
+        neu_art = "sig" if signatur else tiefe
+        if art != neu_art:
+            abschliessen()
+            art = neu_art
+        jetzt.append(zeile)
+    abschliessen()
+    return "".join(absaetze)

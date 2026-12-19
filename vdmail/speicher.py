@@ -86,6 +86,22 @@ class Speicher:
             "left join nachrichten n on n.ordner = o.id where o.konto = ? group by o.id order by "
             "case o.name when 'INBOX' then 0 else 1 end, o.name", (konto,)).fetchall()
 
+    def nachricht_entfernen(self, nid: int):
+        """Nimmt eine Mail aus dem lokalen Speicher (nach erfolgreichem Verschieben oder Löschen auf dem Server)."""
+        self.db.execute("delete from nachrichten where id=?", (nid,))
+        self.db.commit()
+
+    def ziel_ordner(self, konto: int, art: str):
+        """(Name, ID) des Ordners eines Kontos für `art`: papierkorb, spam oder archiv – None, wenn es ihn nicht gibt."""
+        merkmale = {"papierkorb": ("trash", "papierkorb", "deleted"), "spam": ("spam", "junk"),
+                    "archiv": ("all mail", "alle nachrichten", "archiv", "archive")}[art]
+        ordner = self.db.execute("select id, name from ordner where konto=?", (konto,)).fetchall()
+        for m in merkmale:  # erst der genauere Merkmal-Treffer, dann der nächste
+            for o in sorted(ordner, key=lambda o: len(o["name"])):
+                if m in o["name"].lower():
+                    return o["name"], o["id"]
+        return None
+
     def schalter_setzen(self, konto: int, feld: str, wert: bool):
         if feld not in ("gemeinsam", "ki"):
             raise ValueError(feld)

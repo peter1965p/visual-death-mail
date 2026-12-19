@@ -10,9 +10,9 @@ from datetime import datetime
 
 from PyQt6.QtCore import QSettings, QAbstractListModel, QModelIndex, QRect, QRectF, QSize, Qt, QThread, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QImage, QTextDocument, QIcon, QLinearGradient, QPainterPath, QPixmap, QColor, QDesktopServices, QFont, QFontMetrics, QKeySequence, QPainter, QPen, QShortcut
-from PyQt6.QtWidgets import (QSystemTrayIcon, QApplication, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem,
+from PyQt6.QtWidgets import (QSystemTrayIcon, QApplication, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem, QTreeWidget, QTreeWidgetItem,
                              QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QStyledItemDelegate, QTextBrowser,
-                             QVBoxLayout, QWidget, QFormLayout, QFileDialog, QCheckBox, QStackedWidget)
+                             QVBoxLayout, QWidget, QFormLayout, QFileDialog, QCheckBox, QStackedWidget, QHeaderView, QMenu, QToolButton)
 
 import json
 
@@ -92,6 +92,12 @@ QPushButton#blau {{ border-color: {BLAU}; color: {BLAU}; }}
 QListWidget {{ background: transparent; border: 0; outline: 0; }}
 QListWidget::item {{ padding: 8px 12px; border-radius: 8px; margin: 1px 6px; }}
 QListWidget::item:selected {{ background: #2c303b; color: {ORANGE}; }}
+QTreeWidget {{ background: transparent; border: 0; outline: 0; }}
+QTreeWidget::item {{ padding: 5px 4px; margin: 0; }}
+QTreeWidget::item:hover {{ background: #232630; }}
+QTreeWidget::item:selected {{ background: #2c303b; color: {ORANGE}; }}
+QTreeWidget::branch {{ background: transparent; }}
+QTreeWidget::branch:selected {{ background: #2c303b; }}
 QListView {{ background: #1a1c22; border: 0; outline: 0; }}
 QTextBrowser {{ background: #1a1c22; border: 0; padding: 0; }}
 QSplitter::handle {{ background: #383b47; width: 1px; }}
@@ -119,14 +125,32 @@ def kurz_datum(ts: int | None) -> str:
     return d.strftime("%d.%m.%y")
 
 
+SORTIERUNGEN = {  # Schlüssel: (Anzeigename, Sortierfunktion, absteigend?)
+    "neu": ("Neueste zuerst", lambda z: z["datum"] or 0, True),
+    "alt": ("Älteste zuerst", lambda z: z["datum"] or 0, False),
+    "absender": ("Absender A–Z", lambda z: (z["von"] or z["von_adresse"] or "").lower(), False),
+    "betreff": ("Betreff A–Z", lambda z: (z["betreff"] or "").lower(), False),
+    "ungelesen": ("Ungelesene zuerst", lambda z: (not z["gelesen"], z["datum"] or 0), True),
+    "markiert": ("Markierte zuerst", lambda z: (bool(z["markiert"]), z["datum"] or 0), True),
+}
+
+
 class ListenModell(QAbstractListModel):
     def __init__(self):
         super().__init__()
         self.zeilen = []
+        self.sortierung = "neu"
+
+    def sortiert(self, zeilen):
+        _, schluessel, absteigend = SORTIERUNGEN[self.sortierung]
+        try:
+            return sorted(zeilen, key=schluessel, reverse=absteigend)
+        except (KeyError, IndexError, TypeError):
+            return list(zeilen)  # Ansicht ohne diese Spalte (z. B. KI-Übersicht): Reihenfolge der Abfrage lassen
 
     def setzen(self, zeilen):
         self.beginResetModel()
-        self.zeilen = list(zeilen)
+        self.zeilen = self.sortiert(zeilen)
         self.endResetModel()
 
     def rowCount(self, parent=QModelIndex()):
@@ -248,6 +272,51 @@ class AnhangThread(QThread):
             self.fertig.emit(name, inhalt, "")
         except Exception as e:  # noqa: BLE001
             self.fertig.emit("", b"", str(e)[:200])
+
+
+class VerschiebeThread(QThread):
+    """Verschiebt oder löscht eine Mail auf dem Server; erst danach verschwindet sie aus dem lokalen Speicher."""
+    fertig = pyqtSignal(int, str, str)  # Mail-ID, Meldung, Fehler
+
+    def __init__(self, pfad, nid, art):
+        super().__init__()
+        self.pfad, self.nid, self.art = pfad, nid, art
+
+    def run(self):
+        from .speicher import Speicher
+        try:
+            s = Speicher(self.pfad)
+            n = s.db.execute("select n.uid, n.konto, o.name from nachrichten n join ordner o on o.id = n.ordner where n.id=?", (self.nid,)).fetchone()
+            k = s.db.execute("select * from konten where id=?", (n["konto"],)).fetchone()
+            papierkorb = s.ziel_ordner(k["id"], "papierkorb")
+            imap = imap_fuer(k)
+            try:
+                if self.art == "loeschen":
+                    if papierkorb and papierkorb[0] != n["name"]:
+                        abruf.verschieben(imap, n["name"], n["uid"], papierkorb[0])
+                        meldung = "In den Papierkorb verschoben"
+                    elif papierkorb:
+                        abruf.endgueltig_loeschen(imap, n["name"], n["uid"])
+                        meldung = "Endgültig gelöscht"
+                    else:
+                        raise RuntimeError("Dieses Konto hat keinen Papierkorb-Ordner.")
+                else:
+                    ziel = s.ziel_ordner(k["id"], self.art)
+                    if not ziel:
+                        raise RuntimeError("Dieses Konto hat keinen Ordner für " + ("Spam." if self.art == "spam" else "das Archiv."))
+                    if ziel[0] == n["name"]:
+                        raise RuntimeError("Die Mail liegt schon dort.")
+                    abruf.verschieben(imap, n["name"], n["uid"], ziel[0])
+                    meldung = "Als Spam gemeldet und verschoben" if self.art == "spam" else "Archiviert"
+            finally:
+                try:
+                    imap.logout()
+                except Exception:  # noqa: BLE001
+                    pass
+            s.nachricht_entfernen(self.nid)
+            self.fertig.emit(self.nid, meldung, "")
+        except Exception as e:  # noqa: BLE001
+            self.fertig.emit(self.nid, "", str(e)[:200])
 
 
 class BilderThread(QThread):
@@ -802,6 +871,9 @@ class Hauptfenster(QMainWindow):
         if self.alle:
             self.konto = None
         self.ordner = None
+        self.sel = None      # (Konto-ID oder 0 für „Alle Konten“, Ordner-ID oder Sammelansicht)
+        self.vorzug = None   # Konto, dessen Posteingang beim nächsten Aufbau markiert werden soll
+        self._zu = set()     # eingeklappte Konten
         self.modell = ListenModell()
         self.ki_text = ""
         self.kopf_html = ""
@@ -821,18 +893,13 @@ class Hauptfenster(QMainWindow):
         # Seitenleiste
         seite = QWidget()
         seite.setObjectName("seite")
-        seite.setFixedWidth(232)
+        seite.setFixedWidth(300)
         sl = QVBoxLayout(seite)
         sl.setContentsMargins(0, 14, 0, 12)
         titel = QLabel(f'<span style="font-size:17px;font-weight:700;color:{BLAU}">Visual Death</span> '
                        f'<span style="font-size:17px;font-weight:700;color:{ORANGE}">Mail</span>')
         titel.setContentsMargins(16, 0, 0, 0)
         sl.addWidget(titel)
-        self.kontowahl = QComboBox()
-        self.kontowahl.setStyleSheet("QComboBox { margin: 4px 14px 10px 14px; padding: 6px 10px; border: 1px solid #383b47; border-radius: 8px; background: #1d1f26; }"
-                                     "QComboBox QAbstractItemView { background: #1d1f26; selection-background-color: #2c303b; }")
-        self.kontowahl.currentIndexChanged.connect(self.konto_gewaehlt)
-        sl.addWidget(self.kontowahl)
         neu = QPushButton("＋  Neue Mail")
         neu.setObjectName("voll")
         neu.clicked.connect(lambda _=False: self.neue_mail())
@@ -841,31 +908,37 @@ class Hauptfenster(QMainWindow):
         box.setContentsMargins(14, 0, 14, 8)
         box.addWidget(neu)
         sl.addLayout(box)
-        self.ordnerliste = QListWidget()
-        self.ordnerliste.currentRowChanged.connect(self.ordner_gewaehlt)
-        sl.addWidget(self.ordnerliste, 1)
-        ab = QPushButton("⟳  Jetzt abrufen")
+        self.baum = QTreeWidget()  # wie bei Thunderbird: Konten mit ihren Ordnern und den Zahlen der ungelesenen Mails
+        self.baum.setHeaderHidden(True)
+        self.baum.setColumnCount(2)
+        self.baum.setIndentation(14)
+        self.baum.setExpandsOnDoubleClick(False)
+        self.baum.setUniformRowHeights(True)
+        self.baum.setAllColumnsShowFocus(True)
+        self.baum.header().setStretchLastSection(False)
+        self.baum.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.baum.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self.baum.currentItemChanged.connect(self.baum_gewaehlt)
+        self.baum.itemClicked.connect(self.baum_geklickt)
+        self.baum.itemCollapsed.connect(lambda it: self._zu.add(it.data(0, Qt.ItemDataRole.UserRole)))
+        self.baum.itemExpanded.connect(lambda it: self._zu.discard(it.data(0, Qt.ItemDataRole.UserRole)))
+        sl.addWidget(self.baum, 1)
+        ab = QPushButton("⟳  Abrufen")
         ab.clicked.connect(self.abrufen)
-        ko = QPushButton("＋  Konto hinzufügen")
+        ko = QPushButton("＋  Konto")
         ko.clicked.connect(self.konto_hinzufuegen)
-        for b_ in (ab, ko):
-            bx = QHBoxLayout()
-            bx.setContentsMargins(14, 0, 14, 6)
-            bx.addWidget(b_)
-            sl.addLayout(bx)
         kb = QPushButton("✦  KI-Tagesübersicht")
         kb.setObjectName("blau")
         kb.clicked.connect(self.ki_starten)
-        box2 = QHBoxLayout()
-        box2.setContentsMargins(14, 0, 14, 0)
-        box2.addWidget(kb)
-        sl.addLayout(box2)
-        for text, ziel in (("📅  Kalender && Planer", self.kalender_zeigen), ("⚙  Konten-Schalter", self.schalter_zeigen)):
-            knopf = QPushButton(text)
-            knopf.clicked.connect(lambda _=False, z=ziel: z())
+        kal = QPushButton("📅  Kalender")
+        kal.clicked.connect(lambda _=False: self.kalender_zeigen())
+        sch = QPushButton("⚙  Schalter")
+        sch.clicked.connect(lambda _=False: self.schalter_zeigen())
+        for paar in ((ab, ko), (kb,), (kal, sch)):
             bx = QHBoxLayout()
-            bx.setContentsMargins(14, 6, 14, 0)
-            bx.addWidget(knopf)
+            bx.setContentsMargins(14, 0, 14, 6)
+            for b_ in paar:
+                bx.addWidget(b_)
             sl.addLayout(bx)
 
         # Mitte
@@ -875,7 +948,28 @@ class Hauptfenster(QMainWindow):
         self.suche = QLineEdit()
         self.suche.setPlaceholderText("Suchen: Wörter, Absender, Rechnungsnummern …   (Strg+K)")
         self.suche.setClearButtonEnabled(True)
-        ml.addWidget(self.suche)
+        suchzeile = QHBoxLayout()
+        suchzeile.setSpacing(6)
+        suchzeile.addWidget(self.suche, 1)
+        self.sortknopf = QToolButton()
+        self.sortknopf.setText("⇅")
+        self.sortknopf.setToolTip("Sortieren")
+        self.sortknopf.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.sortknopf.setStyleSheet("QToolButton { padding: 7px 10px; border: 1px solid #383b47; border-radius: 8px; font-size: 15px; }"
+                                     "QToolButton::menu-indicator { image: none; }")
+        menue = QMenu(self.sortknopf)
+        self.sortaktionen = {}
+        gespeichert = QSettings("visual-death", "mail").value("sortierung", "neu")
+        self.modell.sortierung = gespeichert if gespeichert in SORTIERUNGEN else "neu"
+        for schl, (name, _, _) in SORTIERUNGEN.items():
+            akt = menue.addAction(name + ("  (Standard)" if schl == "neu" else ""))
+            akt.setCheckable(True)
+            akt.setChecked(schl == self.modell.sortierung)
+            akt.triggered.connect(lambda _=False, k=schl: self.sortieren(k))
+            self.sortaktionen[schl] = akt
+        self.sortknopf.setMenu(menue)
+        suchzeile.addWidget(self.sortknopf)
+        ml.addLayout(suchzeile)
         self.liste = QListView()
         self.liste.setModel(self.modell)
         self.liste.setItemDelegate(Zeile())
@@ -913,11 +1007,30 @@ class Hauptfenster(QMainWindow):
         self.b_traut = QPushButton("🛡  Vertrauen")
         self.b_traut.setToolTip("Bilder dieses Absenders künftig automatisch zeigen")
         self.b_traut.clicked.connect(self.vertrauen_umschalten)
-        for b in (self.b_antwort, self.b_stern, self.b_ungelesen, self.b_bilder, self.b_traut, self.b_modus, self.b_termin):
+        self.b_weiter = QPushButton("➦  Weiterleiten")
+        self.b_weiter.clicked.connect(self.weiterleiten)
+        self.b_archiv = QPushButton("🗄  Archivieren")
+        self.b_archiv.setToolTip("Verschiebt die Mail ins Archiv des Kontos (bei Gmail „Alle Nachrichten“)")
+        self.b_archiv.clicked.connect(lambda _=False: self.verschieben("archiv"))
+        self.b_spam = QPushButton("🚫  Spam")
+        self.b_spam.setToolTip("Verschiebt die Mail in den Spam-Ordner des Kontos")
+        self.b_spam.clicked.connect(lambda _=False: self.verschieben("spam"))
+        self.b_loesch = QPushButton("🗑  Löschen")
+        self.b_loesch.setToolTip("In den Papierkorb (Entf); liegt die Mail schon dort, wird sie endgültig gelöscht")
+        self.b_loesch.clicked.connect(lambda _=False: self.verschieben("loeschen"))
+        oben = QHBoxLayout()
+        oben.setContentsMargins(18, 12, 18, 0)
+        for b in (self.b_antwort, self.b_weiter, self.b_archiv, self.b_spam, self.b_loesch):
+            b.setEnabled(False)
+            oben.addWidget(b)
+        oben.addStretch()
+        rl.addLayout(oben)
+        for b in (self.b_stern, self.b_ungelesen, self.b_bilder, self.b_traut, self.b_modus, self.b_termin):
             b.setEnabled(False)
             leiste.addWidget(b)
         leiste.addStretch()
         rl.addLayout(leiste)
+        QShortcut(QKeySequence(Qt.Key.Key_Delete), self.liste, activated=lambda: self.verschieben("loeschen"))
         # Leiste für Termineinladungen
         self.einl_box = QFrame()
         self.einl_box.setObjectName("einladung")
@@ -1009,28 +1122,11 @@ class Hauptfenster(QMainWindow):
 
     # ---------- Daten ----------
     def konten_laden(self, waehle=None):
-        self.kontowahl.blockSignals(True)
-        self.kontowahl.clear()
-        if len(self.s.konten()) > 1:
-            self.kontowahl.addItem("✦  Alle Konten", 0)
-        for k in self.s.konten():
-            self.kontowahl.addItem(k["adresse"], k["id"])
-        if waehle:
-            i = self.kontowahl.findData(waehle)
-        elif self.alle or (self.konto is None and len(self.s.konten()) > 1):
-            i = 0
-        else:
-            i = self.kontowahl.findData(self.konto["id"] if self.konto else -1)
-        self.kontowahl.setCurrentIndex(max(0, i))
-        self.kontowahl.blockSignals(False)
-        self.alle = self.kontowahl.currentData() == 0
-        self.konto = None if self.alle else next((k for k in self.s.konten() if k["id"] == self.kontowahl.currentData()), None)
-
-    def konto_gewaehlt(self, _):
-        self.alle = self.kontowahl.currentData() == 0
-        self.ordner = None
-        self.konto = None if self.alle else next((k for k in self.s.konten() if k["id"] == self.kontowahl.currentData()), None)
-        self.ordner_laden()
+        """Nach dem Hinzufügen eines Kontos: dessen Posteingang wird beim nächsten Aufbau markiert."""
+        self.sel, self.vorzug = None, waehle
+        konten = self.s.konten()
+        self.alle = not waehle and len(konten) > 1
+        self.konto = None if self.alle else next((k for k in konten if k["id"] == waehle), None) or (konten or [None])[0]
 
     def _nachrichten(self, ordner):
         """Mails der Ansicht: ein Ordner eines Kontos oder eine gemeinsame Ansicht über alle Konten."""
@@ -1040,50 +1136,125 @@ class Hauptfenster(QMainWindow):
             return self.s.sammel(ordner)
         return self.s.nachrichten(ordner)
 
+    SONDER = (  # (Merkmal im Ordnernamen, Symbol, Rang) – so ordnet auch Thunderbird: Posteingang, Entwürfe, Gesendet …
+        ("inbox", "📥", 0), ("draft", "📝", 1), ("entw", "📝", 1), ("sent", "📤", 2), ("gesendet", "📤", 2),
+        ("all mail", "🗄", 3), ("alle nachrichten", "🗄", 3), ("archiv", "🗄", 3), ("starred", "★", 4), ("markiert", "★", 4),
+        ("spam", "🚫", 5), ("junk", "🚫", 5), ("trash", "🗑", 6), ("papierkorb", "🗑", 6), ("deleted", "🗑", 6))
+
+    DEUTSCH = {"drafts": "Entwürfe", "draft": "Entwürfe", "sent": "Gesendet", "sent items": "Gesendet", "sent mail": "Gesendet",
+               "trash": "Papierkorb", "deleted items": "Papierkorb", "deleted": "Papierkorb", "junk": "Spam", "junk e-mail": "Spam",
+               "all mail": "Alle Nachrichten", "starred": "Markiert"}
+
+    @classmethod
+    def ordner_art(cls, name: str):
+        """(Symbol, Rang, Anzeigename) eines Ordners aus seinem Namen; die üblichen englischen Namen werden deutsch gezeigt."""
+        klein = name.lower()
+        if klein == "inbox":
+            return "📥", 0, "Posteingang"
+        anzeige = cls.DEUTSCH.get(klein, name)
+        for merkmal, symbol, rang in cls.SONDER:
+            if merkmal in klein:
+                return symbol, rang, anzeige
+        return "📁", 9, anzeige
+
     def _ordner_fuellen(self, waehle=None):
-        """Baut die Ordnerliste neu auf; `waehle` ist die Ordner-ID, die markiert bleiben soll (sonst der Posteingang)."""
-        self.ordnerliste.blockSignals(True)
-        self.ordnerliste.clear()
-        zeile = 0
-        if self.alle:
+        """Baut den Ordnerbaum neu auf; `waehle` ist (Konto, Ordner) und bleibt markiert (sonst der Posteingang)."""
+        b = self.baum
+        waehle = waehle or self.sel
+        b.blockSignals(True)
+        b.clear()
+        fett = QFont(b.font())
+        fett.setBold(True)
+        gefunden = {}
+
+        def zeile(eltern, symbol, text, daten, zahl=0, kopf=False):
+            it = QTreeWidgetItem(eltern if eltern is not None else b)
+            it.setText(0, f"{symbol}  {text}" if symbol else text)
+            it.setData(0, Qt.ItemDataRole.UserRole, daten)
+            if zahl:
+                it.setText(1, str(zahl))
+                it.setForeground(1, QColor(BLAU))
+                it.setFont(1, fett)
+            if zahl or kopf:
+                it.setFont(0, fett)
+            if kopf:
+                it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsSelectable)
+                it.setForeground(0, QColor(BLAU))
+            else:
+                gefunden[tuple(daten)] = it
+            return it
+
+        konten = self.s.konten()
+        if len(konten) > 1:
+            kopf = zeile(None, "✦", "Alle Konten", ("kopf", 0), kopf=True)
             sym = {"inbox": "📥", "ungelesen": "●", "markiert": "★", "gesendet": "📤"}
-            for n, (art, (gesamt, ungel)) in enumerate(self.s.sammel_zaehler().items()):
-                it = QListWidgetItem(f"{sym[art]}  {self.s.ALLE[art][1]}" + (f"    {ungel}" if ungel and art != "gesendet" else ""))
-                it.setData(Qt.ItemDataRole.UserRole, art)
-                if ungel and art != "gesendet":
-                    f = it.font()
-                    f.setBold(True)
-                    it.setFont(f)
-                self.ordnerliste.addItem(it)
-                if waehle is not None and art == waehle:
-                    zeile = n
-        elif self.konto:
-            for n, o in enumerate(self.s.ordner_liste(self.konto["id"])):
-                sym = {"INBOX": "📥", "Gesendet": "📤", "Rechnungen": "🧾"}.get(o["name"], "📁")
-                name = "Posteingang" if o["name"] == "INBOX" else abruf.utf7_dekodieren(o["name"])
-                it = QListWidgetItem(f"{sym}  {name}" + (f"    {o['ungelesen']}" if o["ungelesen"] else ""))
-                it.setData(Qt.ItemDataRole.UserRole, o["id"])
-                if o["ungelesen"]:
-                    f = it.font()
-                    f.setBold(True)
-                    it.setFont(f)
-                self.ordnerliste.addItem(it)
-                if waehle is not None and o["id"] == waehle:
-                    zeile = n
-        if self.ordnerliste.count():
-            it = QListWidgetItem("🔇  Still gestellt")
-            it.setData(Qt.ItemDataRole.UserRole, "still")
-            it.setToolTip("Mails im Posteingang, bei denen die Todespost schweigt, mit dem auslösenden Wort")
-            self.ordnerliste.addItem(it)
-            if waehle == "still":
-                zeile = self.ordnerliste.count() - 1
-        self.ordnerliste.setCurrentRow(zeile if self.ordnerliste.count() else -1)
-        self.ordnerliste.blockSignals(False)
+            for art, (gesamt, ungel) in self.s.sammel_zaehler().items():
+                zeile(kopf, sym[art], self.s.ALLE[art][1], (0, art), ungel if art != "gesendet" else 0)
+            zeile(kopf, "🔇", "Still gestellt", (0, "still"))
+        for k in konten:
+            ordner = self.s.ordner_liste(k["id"])
+            posteingang = sum(o["ungelesen"] for o in ordner if o["name"].upper() == "INBOX")
+            kopf = zeile(None, "", k["adresse"], ("kopf", k["id"]), posteingang, kopf=True)
+            eintraege = []
+            for o in ordner:
+                name = re.sub(r"^INBOX\.", "INBOX/", abruf.utf7_dekodieren(o["name"]))  # Dovecot trennt mit Punkt
+                teile = [t for t in name.split("/") if t]
+                if teile and teile[0] in ("[Gmail]", "[Google Mail]"):
+                    teile = teile[1:]  # wie Thunderbird: die Gmail-Sammelmappe wird nicht gezeigt
+                if teile:
+                    eintraege.append((self.ordner_art(teile[-1])[1], teile, o))
+            gruppen = {}
+            for rang, teile, o in sorted(eintraege, key=lambda e: (e[0], [t.lower() for t in e[1]])):
+                eltern = kopf
+                for n in range(len(teile) - 1):
+                    pfad = tuple(teile[:n + 1])
+                    if pfad not in gruppen:
+                        gruppen[pfad] = zeile(eltern, "📁", teile[n], ("kopf", k["id"], "/".join(pfad)), kopf=True)
+                    eltern = gruppen[pfad]
+                symbol, _, anzeige = self.ordner_art(teile[-1])
+                gruppen[tuple(teile)] = zeile(eltern, symbol, anzeige, (k["id"], o["id"]), o["ungelesen"])  # Unterordner hängen unter dem Ordner
+            zeile(kopf, "🔇", "Still gestellt", (k["id"], "still"))
+        b.expandAll()
+        for i in range(b.topLevelItemCount()):
+            if b.topLevelItem(i).data(0, Qt.ItemDataRole.UserRole) in self._zu:
+                b.topLevelItem(i).setExpanded(False)
+        ziel = gefunden.get(tuple(waehle)) if waehle else None
+        if ziel is None and self.vorzug:
+            ziel = next((it for d, it in gefunden.items() if d[0] == self.vorzug and it.text(0).startswith("📥")), None)
+        if ziel is None:
+            ziel = next((it for d, it in gefunden.items() if it.text(0).startswith("📥")), None) or next(iter(gefunden.values()), None)
+        self.vorzug = None
+        if ziel is not None:
+            b.setCurrentItem(ziel)
+            self.sel = tuple(ziel.data(0, Qt.ItemDataRole.UserRole))
+            self.alle = self.sel[0] == 0
+            self.konto = None if self.alle else next((k for k in konten if k["id"] == self.sel[0]), None)
+        b.blockSignals(False)
 
     def ordner_laden(self):
         self._ordner_fuellen()
-        if self.ordnerliste.count():
-            self.ordner_gewaehlt(self.ordnerliste.currentRow())
+        it = self.baum.currentItem()
+        if it is not None:
+            self.baum_gewaehlt(it, None)
+
+    def baum_geklickt(self, it, _spalte):
+        d = it.data(0, Qt.ItemDataRole.UserRole)
+        if d and d[0] == "kopf":
+            it.setExpanded(not it.isExpanded())
+
+    def baum_gewaehlt(self, it, _alt):
+        d = it.data(0, Qt.ItemDataRole.UserRole) if it else None
+        if not d or d[0] == "kopf":
+            return
+        self.sel = tuple(d)
+        self.alle = d[0] == 0
+        self.konto = None if self.alle else next((k for k in self.s.konten() if k["id"] == d[0]), None)
+        self.ordner = d[1]
+        self.suche.clear()
+        t = time.perf_counter()
+        self.modell.setzen(self._nachrichten(self.ordner))
+        self.status(f"{len(self.modell.zeilen)} Mails angezeigt · lokal gespeichert · geladen in {(time.perf_counter() - t) * 1000:.0f} ms")
+        self.start_ansicht()
 
     def auffrischen_planen(self):
         if not self.auffrisch_zeit.isActive():
@@ -1095,8 +1266,8 @@ class Hauptfenster(QMainWindow):
             return
         z = self.aktuelle()
         gewaehlt_id = z["id"] if z else None
-        self._ordner_fuellen(self.ordner)
-        if self.ordnerliste.count() and self.ordner is None:
+        self._ordner_fuellen()
+        if self.baum.topLevelItemCount() and self.ordner is None:
             return self.ordner_laden()
         if self.suche.text().strip() or self.ordner is None:
             return
@@ -1112,15 +1283,21 @@ class Hauptfenster(QMainWindow):
                     break
         self.status(self.statuszeile.text())
 
-    def ordner_gewaehlt(self, zeile):
-        if zeile < 0:
-            return
-        self.ordner = self.ordnerliste.item(zeile).data(Qt.ItemDataRole.UserRole)
-        self.suche.clear()
-        t = time.perf_counter()
-        self.modell.setzen(self._nachrichten(self.ordner))
-        self.status(f"{len(self.modell.zeilen)} Mails angezeigt · lokal gespeichert · geladen in {(time.perf_counter() - t) * 1000:.0f} ms")
-        self.start_ansicht()
+    def sortieren(self, schluessel):
+        """Ordnet die Liste neu; die Wahl bleibt für den nächsten Start gespeichert."""
+        self.modell.sortierung = schluessel
+        QSettings("visual-death", "mail").setValue("sortierung", schluessel)
+        for k, akt in self.sortaktionen.items():
+            akt.setChecked(k == schluessel)
+        gewaehlt = (self.aktuelle() or {}).get("id") if self.aktuelle() else None
+        self.modell.setzen(self.modell.zeilen)
+        if gewaehlt is not None:
+            for r, z in enumerate(self.modell.zeilen):
+                if z["id"] == gewaehlt:
+                    self.liste.setCurrentIndex(self.modell.index(r))
+                    self.liste.scrollTo(self.modell.index(r))
+                    break
+        self.status(f"Sortiert: {SORTIERUNGEN[schluessel][0]}")
 
     def suchen(self):
         text = self.suche.text().strip()
@@ -1163,8 +1340,10 @@ class Hauptfenster(QMainWindow):
         n = self.s.nachricht(z["id"])
         if not n["gelesen"]:
             self.s.lesen_setzen(n["id"], True)
-        for b in (self.b_antwort, self.b_stern, self.b_ungelesen):
+        for b in (self.b_antwort, self.b_weiter, self.b_stern, self.b_ungelesen):
             b.setEnabled(True)
+        for b in (self.b_archiv, self.b_spam, self.b_loesch):
+            b.setEnabled(not self.demo)  # brauchen den Server
         vertraut = self.s.ist_vertraut(n["von_adresse"])
         self.b_bilder.setEnabled(not self.demo)
         self.b_modus.setEnabled(True)
@@ -1184,13 +1363,10 @@ class Hauptfenster(QMainWindow):
         d = datetime.fromtimestamp(n["datum"]).strftime("%A, %d. %B %Y, %H:%M") if n["datum"] else ""
         unter = (f'<div style="margin-top:10px;color:#9a9eab"><b style="color:{ORANGE}">{html.escape(n["von"] or "")}</b> '
                  f'&lt;{html.escape(n["von_adresse"] or "")}&gt;<br>an {html.escape(n["an"] or "")} · {d}</div>{anh}')
-        roh_text = (n["text"] or "(kein Text)").replace("\r\n", "\n").replace("\r", "\n").replace("\xa0", " ")
-        roh_text = re.sub(r"[\u200b\u200c\u200d\u034f\u00ad\ufeff]", "", roh_text)
-        text = html.escape(re.sub(r"\n[ \t]*(?:\n[ \t]*)+", "\n\n", roh_text).strip())
-        text = self.links(text)
+        text = mailleser.text_zu_html(n["text"] or "(kein Text)", BLAU)
         self.html_id = None
         self.kopf_html = self.kopf(html.escape(n["betreff"] or ""), unter) + warn
-        self.leser.setHtml(self.kopf_html + f'<div style="margin:14px 22px 30px 22px;line-height:1.6;white-space:pre-wrap">{text}</div></body>')
+        self.leser.setHtml(self.kopf_html + f'<div style="margin:14px 22px 30px 22px;line-height:1.55">{text}</div></body>')
         self.ordner_titel_aktualisieren()
         if vertraut and not self.demo:
             self.bilder_laden(still=True)
@@ -1288,21 +1464,13 @@ class Hauptfenster(QMainWindow):
         ziel = url.toString()
         if ziel.startswith("anhang:"):
             return self.anhang_speichern(int(ziel.split(":")[1]))
+        if ziel.startswith("mailto:"):
+            return self.neue_mail(ziel[7:].split("?")[0])
         if QMessageBox.question(self, "Link öffnen?", f"Dieser Link führt zu:\n\n{ziel}\n\nWirklich im Browser öffnen?") == QMessageBox.StandardButton.Yes:
             QDesktopServices.openUrl(url)
 
     def ordner_titel_aktualisieren(self):
-        zeile = self.ordnerliste.currentRow()
-        if self.alle:
-            return self._ordner_fuellen(self.ordner)
-        if zeile < 0 or not self.konto:
-            return
-        for o in self.s.ordner_liste(self.konto["id"]):
-            if o["id"] == self.ordner:
-                sym = {"INBOX": "📥", "Gesendet": "📤", "Rechnungen": "🧾"}.get(o["name"], "📁")
-                name = "Posteingang" if o["name"] == "INBOX" else abruf.utf7_dekodieren(o["name"])
-                it = self.ordnerliste.item(zeile)
-                it.setText(f"{sym}  {name}" + (f"    {o['ungelesen']}" if o["ungelesen"] else ""))
+        self._ordner_fuellen()
 
     # ---------- Aktionen ----------
     def antworten(self):
@@ -1312,6 +1480,44 @@ class Hauptfenster(QMainWindow):
             e = mailleser.antwort_entwurf(n)
             absender = next((k for k in self.s.konten() if k["id"] == n["konto"]), None)  # Antwort geht vom Konto, das die Mail bekam
             self.neue_mail(e["an"], e["betreff"], e["text"], konto=absender)
+
+    def weiterleiten(self):
+        z = self.aktuelle()
+        if z:
+            n = self.s.nachricht(z["id"])
+            e = mailleser.weiterleiten_entwurf(n)
+            absender = next((k for k in self.s.konten() if k["id"] == n["konto"]), None)
+            self.neue_mail("", e["betreff"], e["text"], konto=absender)
+
+    def verschieben(self, art):
+        """Archivieren, Spam, Löschen: erst auf dem Server, dann verschwindet die Mail aus der Liste."""
+        z = self.aktuelle()
+        if not z or self.demo:
+            return
+        if art == "loeschen":
+            n = self.s.db.execute("select o.name, n.konto from nachrichten n join ordner o on o.id = n.ordner where n.id=?", (z["id"],)).fetchone()
+            papier = self.s.ziel_ordner(n["konto"], "papierkorb")
+            if papier and papier[0] == n["name"] and QMessageBox.question(
+                    self, "Endgültig löschen?", "Diese Mail liegt schon im Papierkorb.\n\nEndgültig löschen? Das lässt sich nicht rückgängig machen.") != QMessageBox.StandardButton.Yes:
+                return
+        self.status("Wird auf dem Server erledigt …")
+        self.verschiebe_thread = VerschiebeThread(self.pfad, z["id"], art)
+        self.verschiebe_thread.fertig.connect(self.verschoben)
+        self.verschiebe_thread.start()
+
+    def verschoben(self, nid, meldung, fehler):
+        if fehler:
+            return self.status("⛔ " + fehler)
+        for r, zeile in enumerate(self.modell.zeilen):
+            if zeile["id"] == nid:
+                self.modell.beginRemoveRows(QModelIndex(), r, r)
+                del self.modell.zeilen[r]
+                self.modell.endRemoveRows()
+                if self.modell.zeilen:
+                    self.liste.setCurrentIndex(self.modell.index(min(r, len(self.modell.zeilen) - 1)))
+                break
+        self.ordner_titel_aktualisieren()
+        self.status(meldung)
 
     def oeffnen(self, ziele):
         """Von außen übergeben: mailto:-Link öffnet eine neue Mail (gesendet wird erst per Knopf), .ics den Termin-Dialog."""

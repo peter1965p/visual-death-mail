@@ -808,3 +808,89 @@ class TestAufruf(unittest.TestCase):
         m = aufruf.mailto("mailto:a@b.de?subject=Hallo%20du%0D%0ABcc:x@y.de&body=Zeile1%0D%0AZeile2+2&bcc=boese@x.de&attach=/etc/passwd")
         self.assertEqual(m, {"an": "a@b.de", "betreff": "Hallo du Bcc:x@y.de", "text": "Zeile1\nZeile2+2"})
         self.assertEqual(aufruf.ziele(["--tray", "mailto:a@b.de", "/etc/passwd", "/gibt/es/nicht.ics"]), ["mailto:a@b.de"])
+
+
+class AufzeichnenderImap:
+    """Zeichnet auf, was an den Server geht."""
+    def __init__(self, move=True):
+        self.capabilities = (b"IMAP4REV1", b"MOVE") if move else (b"IMAP4REV1",)
+        self.befehle = []
+
+    def select(self, name, readonly=False):
+        self.befehle.append(("select", name))
+        return "OK", [b"1"]
+
+    def uid(self, *a):
+        self.befehle.append(("uid",) + a)
+        return "OK", [b""]
+
+    def expunge(self):
+        self.befehle.append(("expunge",))
+        return "OK", []
+
+
+class NeueFunktionen(unittest.TestCase):
+    def test_text_wird_zu_absaetzen_mit_links_und_zitaten(self):
+        h = mailleser.text_zu_html("Hallo\n\n\nLink: <https://a.de/x?y=1>.\nMail peter@b.de\n\n> zitat\n\n-- \nPeter")
+        self.assertEqual(h.count("<p "), 4)  # Hallo, Link+Mail, Zitat, Signatur – die doppelte Leerzeile macht keinen Absatz mehr
+        self.assertIn('href="https://a.de/x?y=1">https://a.de/x?y=1</a>.', h)  # spitze Klammern weg, Punkt gehört nicht zum Link
+        self.assertIn('href="mailto:peter@b.de"', h)
+        self.assertIn("margin:0 0 10px 14px;color", h)  # Zitat eingerückt und gedämpft
+
+    def test_mailto_und_tel_reste_fallen_weg(self):
+        h = mailleser.text_zu_html("E-Mail: a@b.de <mailto:a@b.de> | Tel: +49 1 <tel:+491>")
+        self.assertNotIn("&lt;mailto", h)
+        self.assertNotIn("&lt;tel", h)
+        self.assertIn('href="mailto:a@b.de"', h)
+
+    def test_text_bleibt_sicher(self):
+        h = mailleser.text_zu_html("<script>alert(1)</script> & mehr")
+        self.assertNotIn("<script>", h)
+        self.assertIn("&lt;script&gt;", h)
+
+    def test_weiterleiten(self):
+        e = mailleser.weiterleiten_entwurf({"betreff": "Hallo", "von": "A <a@b.c>", "text": "Inhalt"})
+        self.assertEqual(e["betreff"], "Fwd: Hallo")
+        self.assertEqual(e["an"], "")
+        self.assertIn("Inhalt", e["text"])
+        self.assertEqual(mailleser.weiterleiten_entwurf({"betreff": "Fwd: x", "von": "", "text": ""})["betreff"], "Fwd: x")
+
+    def test_zielordner_findet_papierkorb_spam_archiv(self):
+        s = Speicher(":memory:")
+        k = s.konto_anlegen("x", "x@y.de")
+        for n in ("INBOX", "[Gmail]/Papierkorb", "[Gmail]/Spam", "[Gmail]/Alle Nachrichten"):
+            s.ordner_id(k, n)
+        self.assertEqual(s.ziel_ordner(k, "papierkorb")[0], "[Gmail]/Papierkorb")
+        self.assertEqual(s.ziel_ordner(k, "spam")[0], "[Gmail]/Spam")
+        self.assertEqual(s.ziel_ordner(k, "archiv")[0], "[Gmail]/Alle Nachrichten")
+        self.assertIsNone(Speicher(":memory:").ziel_ordner(s.konto_anlegen("z", "z@y.de"), "spam"))
+
+    def test_verschieben_mit_und_ohne_move(self):
+        a = AufzeichnenderImap(move=True)
+        abruf.verschieben(a, "INBOX", 7, "Trash")
+        self.assertIn(("uid", "MOVE", "7", '"Trash"'), a.befehle)
+        b = AufzeichnenderImap(move=False)
+        abruf.verschieben(b, "INBOX", 7, "Trash")
+        self.assertIn(("uid", "COPY", "7", '"Trash"'), b.befehle)
+        self.assertIn(("expunge",), b.befehle)
+        c = AufzeichnenderImap()
+        abruf.endgueltig_loeschen(c, "Trash", 9)
+        self.assertEqual([x[0] for x in c.befehle], ["select", "uid", "expunge"])
+
+    def test_sortierung_standard_neueste_zuerst(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from vdmail.oberflaeche import ListenModell
+        m = ListenModell()
+        zeilen = [{"datum": d, "von": v, "von_adresse": "", "betreff": b, "gelesen": g, "markiert": 0}
+                  for d, v, b, g in ((100, "Zoe", "b", 1), (300, "Adam", "c", 0), (200, "Mia", "a", 1))]
+        m.setzen(zeilen)
+        self.assertEqual([z["datum"] for z in m.zeilen], [300, 200, 100])
+        m.sortierung = "alt"
+        m.setzen(zeilen)
+        self.assertEqual([z["datum"] for z in m.zeilen], [100, 200, 300])
+        m.sortierung = "absender"
+        m.setzen(zeilen)
+        self.assertEqual([z["von"] for z in m.zeilen], ["Adam", "Mia", "Zoe"])
+        m.sortierung = "ungelesen"
+        m.setzen(zeilen)
+        self.assertEqual(m.zeilen[0]["von"], "Adam")

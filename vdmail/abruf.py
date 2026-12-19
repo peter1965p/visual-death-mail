@@ -101,6 +101,33 @@ def roh_holen(imap, ordner_name: str, uid: int) -> bytes:
     raise RuntimeError("Mail nicht mehr auf dem Server.")
 
 
+def verschieben(imap, quelle: str, uid: int, ziel: str):
+    """Verschiebt eine Mail auf dem Server (UID MOVE, sonst Kopieren + Löschmarke + Entfernen). Wirft bei jedem Fehler."""
+    typ, _ = imap.select(f'"{quelle}"')
+    if typ != "OK":
+        raise RuntimeError("Ordner nicht lesbar.")
+    kann_move = b"MOVE" in b" ".join(imap.capabilities)
+    if kann_move:
+        typ, antwort = imap.uid("MOVE", str(uid), f'"{ziel}"')
+        if typ != "OK":
+            raise RuntimeError(f"Verschieben abgelehnt: {antwort}"[:200])
+        return
+    typ, antwort = imap.uid("COPY", str(uid), f'"{ziel}"')
+    if typ != "OK":
+        raise RuntimeError(f"Kopieren abgelehnt: {antwort}"[:200])
+    imap.uid("STORE", str(uid), "+FLAGS.SILENT", r"(\Deleted)")
+    imap.expunge()
+
+
+def endgueltig_loeschen(imap, quelle: str, uid: int):
+    """Löscht eine Mail auf dem Server endgültig (nur für Mails, die schon im Papierkorb liegen)."""
+    typ, _ = imap.select(f'"{quelle}"')
+    if typ != "OK":
+        raise RuntimeError("Ordner nicht lesbar.")
+    imap.uid("STORE", str(uid), "+FLAGS.SILENT", r"(\Deleted)")
+    imap.expunge()
+
+
 NICHT_NACHLADEN = re.compile(r"(all mail|alle nachrichten|spam|junk|trash|papierkorb|important|wichtig|starred|markiert|drafts|entw)", re.I)
 
 
