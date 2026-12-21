@@ -132,13 +132,24 @@ def lesen(roh: bytes) -> dict:
             "anhaenge": anhaenge, "tracker": tracker, "antworten_an": str(m.get("Reply-To", "")) or adresse}
 
 
-def antwort_entwurf(n, eigene_adresse: str = "") -> dict:
-    """Antwort auf eine gespeicherte Nachricht: Empfänger, „Re:“-Betreff und zitierter Text."""
+def antwort_entwurf(n, eigene_adresse: str = "", alle: bool = False) -> dict:
+    """Antwort auf eine gespeicherte Nachricht: Empfänger, „Re:“-Betreff und zitierter Text. `alle`: die übrigen Empfänger kommen in Cc."""
     betreff = n["betreff"] or ""
     if not re.match(r"(re|aw)\s*:", betreff, re.I):
         betreff = "Re: " + betreff
     zitat = "\n".join("> " + z for z in klartext(n["text"]).splitlines()[:60])
-    return {"an": n["von_adresse"], "betreff": betreff, "text": f"\n\n{n['von']} schrieb:\n{zitat}"}
+    an = n["von_adresse"]
+    cc = ""
+    if alle:
+        eigene = {eigene_adresse.lower()} if eigene_adresse else set()
+        vorhanden = {an.lower(), *eigene}
+        rest = []
+        for name, adr in getaddresses([n["an"] or ""]):
+            if adr and adr.lower() not in vorhanden:
+                vorhanden.add(adr.lower())
+                rest.append(f"{name} <{adr}>" if name else adr)
+        cc = ", ".join(rest)
+    return {"an": an, "cc": cc, "betreff": betreff, "text": f"\n\n{n['von']} schrieb:\n{zitat}", "msgid": n["msgid"] or ""}
 
 
 def weiterleiten_entwurf(n) -> dict:

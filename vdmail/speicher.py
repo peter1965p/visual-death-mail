@@ -92,6 +92,11 @@ class Speicher:
         self.db.commit()
         return kid
 
+    def konto_entfernen(self, kid: int) -> None:
+        """Löscht das Konto samt allen lokalen Ordnern und Mails (auf dem Server bleibt alles, wie es ist)."""
+        self.db.execute("delete from konten where id=?", (kid,))
+        self.db.commit()
+
     def konten(self):
         return self.db.execute("select * from konten order by name").fetchall()
 
@@ -115,13 +120,25 @@ class Speicher:
     def ziel_ordner(self, konto: int, art: str):
         """(Name, ID) des Ordners eines Kontos für `art`: papierkorb, spam oder archiv – None, wenn es ihn nicht gibt."""
         merkmale = {"papierkorb": ("trash", "papierkorb", "deleted"), "spam": ("spam", "junk"),
-                    "archiv": ("all mail", "alle nachrichten", "archiv", "archive")}[art]
+                    "archiv": ("all mail", "alle nachrichten", "archiv", "archive"),
+                    "gesendet": ("sent", "gesendet")}[art]
         ordner = self.db.execute("select id, name from ordner where konto=?", (konto,)).fetchall()
         for m in merkmale:  # erst der genauere Merkmal-Treffer, dann der nächste
             for o in sorted(ordner, key=lambda o: len(o["name"])):
                 if m in o["name"].lower():
                     return o["name"], o["id"]
         return None
+
+    def adressen(self, limit: int = 3000) -> list[str]:
+        """Bekannte Absender-Adressen (häufigste zuerst) für die Vorschläge beim Schreiben, mit Namen wie „Max <max@x.de>“."""
+        zeilen = self.db.execute(
+            "select von, von_adresse, count(*) c from nachrichten where von_adresse like '%@%' group by lower(von_adresse) "
+            "order by c desc limit ?", (limit,)).fetchall()
+        aus = []
+        for z in zeilen:
+            name = (z["von"] or "").strip()
+            aus.append(f"{name} <{z['von_adresse']}>" if name and name.lower() != z["von_adresse"].lower() and "," not in name else z["von_adresse"])
+        return aus
 
     def schalter_setzen(self, konto: int, feld: str, wert: bool):
         if feld not in ("gemeinsam", "ki"):

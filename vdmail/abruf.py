@@ -1,9 +1,12 @@
 """Mails per IMAP holen und senden per SMTP. Verbindungen werden von außen übergeben, damit alles ohne Netz testbar bleibt."""
 import base64
 import imaplib
+import mimetypes
 import re
 import smtplib
 import ssl
+import time
+from pathlib import Path
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
 
@@ -183,16 +186,44 @@ def imap_verbinden(server: str, benutzer: str, kennwort: str | None = None, toke
     return imap
 
 
-def nachricht_bauen(von: str, an: str, betreff: str, text: str, in_antwort_auf: str | None = None) -> EmailMessage:
-    if any(z in f"{an}{betreff}{von}" for z in "\r\n"):
+MAX_ANHANG = 25 * 1024 * 1024   # was die meisten Anbieter noch annehmen
+
+
+def nachricht_bauen(von: str, an: str, betreff: str, text: str, in_antwort_auf: str | None = None,
+                    cc: str = "", bcc: str = "", anhaenge=(), references: str = "") -> EmailMessage:
+    """Baut die Mail. `anhaenge`: Dateipfade. Bcc steht nicht in der gesendeten Mail (send_message nimmt es heraus und liefert trotzdem aus)."""
+    if any(z in f"{an}{betreff}{von}{cc}{bcc}{in_antwort_auf or ''}{references}" for z in "\r\n"):
         raise ValueError("Zeilenumbruch in Kopfzeile (Einschleusung) abgelehnt.")
     m = EmailMessage()
     m["From"], m["To"], m["Subject"] = von, an, betreff
+    if cc.strip():
+        m["Cc"] = cc.strip()
+    if bcc.strip():
+        m["Bcc"] = bcc.strip()
     m["Date"], m["Message-ID"] = formatdate(localtime=True), make_msgid(domain=von.split("@")[-1].strip("> ") or "localhost")
     if in_antwort_auf:
-        m["In-Reply-To"] = m["References"] = in_antwort_auf
+        m["In-Reply-To"] = in_antwort_auf
+        m["References"] = (references + " " + in_antwort_auf).strip()
     m.set_content(text)
+    gesamt = 0
+    for pfad in anhaenge:
+        p = Path(pfad)
+        daten = p.read_bytes()
+        gesamt += len(daten)
+        if gesamt > MAX_ANHANG:
+            raise ValueError(f"Die Anhänge sind zusammen größer als {MAX_ANHANG // (1024 * 1024)} MB; die meisten Anbieter lehnen das ab.")
+        art = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
+        haupt, _, unter = art.partition("/")
+        m.add_attachment(daten, maintype=haupt, subtype=unter or "octet-stream", filename=p.name)
     return m
+
+
+def in_gesendet_ablegen(imap, ordner: str, nachricht: EmailMessage) -> None:
+    """Legt eine Kopie im Gesendet-Ordner ab (Gmail macht das beim Senden selbst, die meisten anderen Anbieter nicht)."""
+    roh = nachricht.as_bytes()
+    typ, _ = imap.append(f'"{ordner}"', "\\Seen", imaplib.Time2Internaldate(time.time()), roh)
+    if typ != "OK":
+        raise imaplib.IMAP4.error("Der Server hat die Kopie nicht angenommen.")
 
 
 def senden(smtp, nachricht: EmailMessage):

@@ -5,7 +5,20 @@ die Volltextsuche (FTS5) braucht kein Netz und antwortet in Millisekunden.
 
 ![Posteingang mit Leser](docs/mail.png)
 
-## Was es heute kann (Version 0.10)
+## Was es heute kann (Version 0.13)
+
+- **Neues Konto wie bei Thunderbird:** nur die Adresse tippen, die Server erscheinen von selbst (eingebaute Liste, Mozilla-Anbieterdatenbank,
+  Konfiguration des Anbieters, MX-Eintrag, sonst gängige Rechnernamen; Klartext-Server werden nie genommen). Vor dem Speichern wird die
+  Anmeldung an Eingangs- und Ausgangsserver geprüft. Ins Netz geht dabei nur die Domain, nie die Adresse. In den Konten-Schaltern gibt es
+  „Prüfen“ und „Entfernen“ je Konto.
+- **Verfassen:** Cc und Bcc, Anhänge (Knopf oder hineinziehen, bis 25 MB), Adress-Vorschläge aus bisherigen Absendern, „Allen antworten“,
+  Absenderwahl mit passender Signatur, Warnung bei vergessenem Anhang oder fehlendem Betreff. Antworten tragen In-Reply-To und References,
+  damit sie beim Empfänger im richtigen Gespräch landen. Bei Konten, die Gesendetes nicht selbst ablegen, kommt eine Kopie in den Gesendet-Ordner.
+- **Signatur pro Konto** (Knopf „✍ Signaturen“), steht über dem Zitat.
+- **HTML-Mails lesbarer:** Links erscheinen als klickbarer Text ohne die lange Adresse dahinter, Logos und Banner stehen nicht mehr als Anhänge in der Liste.
+- **Stabil:** Hintergrund-Threads räumen ihre Datenbankverbindungen immer auf; die Oberfläche lässt nie eine Transaktion offen („database is locked“ ist weg).
+
+## Davor (Version 0.10)
 
 - **Kalender & Planer im Netzplan-Stil,** im selben Fenster: Wochenplan mit Tageszonen (Termin auf einen anderen Tag ziehen), Projektplan mit
   Offen / In Arbeit / Fertig (Karte ziehen, blauen Ring auf eine andere Karte ziehen = „erst, dann"), laufende Punkte, Zoom.

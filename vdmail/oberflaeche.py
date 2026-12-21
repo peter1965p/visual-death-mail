@@ -85,6 +85,8 @@ QMainWindow, QDialog, QWidget#grund {{ background: #1a1c22; }}
 QWidget#seite {{ background: #1c1e24; border-right: 1px solid #383b47; }}
 QLineEdit, QPlainTextEdit {{ background: #1d1f26; border: 1px solid #383b47; border-radius: 8px; padding: 8px 10px; }}
 QLineEdit:focus, QPlainTextEdit:focus {{ border-color: {BLAU}; }}
+QSpinBox {{ background: #1d1f26; border: 1px solid #383b47; border-radius: 8px; padding: 7px 8px; color: #e7e8ec; }}
+QSpinBox::up-button, QSpinBox::down-button {{ width: 0; border: 0; }}
 QPushButton {{ background: transparent; border: 1px solid #383b47; border-radius: 8px; padding: 7px 14px; }}
 QPushButton:hover {{ border-color: {BLAU}; }}
 QPushButton#voll {{ background: {ORANGE}; color: #1a1c22; border-color: {ORANGE}; font-weight: 700; }}
@@ -502,6 +504,14 @@ class SchalterDialog(QDialog):
                 kb = QPushButton("Kalender ✓" if k["kalender"] else "📅 Kalender verbinden")
                 kb.clicked.connect(lambda _=False, konto=dict(k), knopf=kb: self.kalender_verbinden(speicher, konto, knopf))
                 z.addWidget(kb)
+            else:
+                pb = QPushButton("Prüfen")
+                pb.setToolTip("Meldet sich mit dem gespeicherten Kennwort an Eingangs- und Ausgangsserver an")
+                pb.clicked.connect(lambda _=False, konto=dict(k): self.pruefen(konto))
+                z.addWidget(pb)
+            eb = QPushButton("Entfernen")
+            eb.clicked.connect(lambda _=False, konto=dict(k): self.entfernen(speicher, konto))
+            z.addWidget(eb)
             lay.addLayout(z)
         self.meldung = QLabel("")
         self.meldung.setWordWrap(True)
@@ -532,6 +542,33 @@ class KalenderThread(QThread):
             except Exception as e:  # noqa: BLE001
                 texte.append(str(e)[:200])
         self.fertig.emit(" · ".join(texte) or "Noch kein Google-Kalender verbunden.")
+
+    def pruefen(self, konto):
+        kennwort = schluessel.holen(konto["adresse"])
+        if not kennwort:
+            return self.meldung.setText(f"{konto['adresse']}: kein Kennwort im Schlüsselbund. Bitte das Konto neu einrichten.")
+        k = autokonfig.Konfig(konto["imap_server"], konto["imap_port"] or 993, "starttls" if (konto["imap_port"] or 993) == 143 else "ssl",
+                              konto["smtp_server"] or "", konto["smtp_port"] or 465, "ssl" if (konto["smtp_port"] or 465) == 465 else "starttls")
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            ok, text = autokonfig.pruefen(k, konto["adresse"], kennwort, konto["benutzer"] or konto["adresse"])
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.meldung.setText(f"{konto['adresse']}: {'✓ ' if ok else '✗ '}{text}")
+
+    def entfernen(self, speicher, konto):
+        if QMessageBox.question(
+                self, "Konto entfernen?", f"{konto['adresse']} und alle lokal gespeicherten Mails dieses Kontos entfernen?\n\n"
+                "Auf dem Server bleibt alles, wie es ist. Das gespeicherte Kennwort wird aus dem Schlüsselbund gelöscht.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        speicher.konto_entfernen(konto["id"])
+        for name in (konto["adresse"], "google:" + konto["adresse"]):
+            try:
+                schluessel.loeschen(name)
+            except Exception:  # noqa: BLE001 – ein fehlender Eintrag ist kein Problem
+                pass
+        self.accept()
 
     def kalender_verbinden(self, speicher, konto, knopf):
         roh = schluessel.holen(google.CLIENT_SCHLUESSEL)
@@ -971,12 +1008,47 @@ def smtp_fuer(k):
     return abruf.smtp_verbinden(k["smtp_server"], k["benutzer"] or k["adresse"], kennwort, k["smtp_port"] or 465)
 
 
+class AdressEingabe(QLineEdit):
+    """Adressfeld mit Vorschlägen wie bei Thunderbird: nach dem Tippen erscheinen bekannte Absender, mehrere Empfänger mit Komma."""
+    def __init__(self, text="", adressen=()):
+        super().__init__(text)
+        from PyQt6.QtCore import QStringListModel
+        from PyQt6.QtWidgets import QCompleter
+        self.c = QCompleter(QStringListModel(list(adressen), self), self)
+        self.c.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        self.c.setFilterMode(Qt.MatchFlag.MatchContains)
+        self.c.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+        self.c.setMaxVisibleItems(8)
+        self.c.activated.connect(self._einsetzen)
+        self.textEdited.connect(self._vorschlagen)
+
+    def _stueck(self) -> tuple[str, int]:
+        """Der Teil hinter dem letzten Komma (und wo er beginnt)."""
+        t = self.text()
+        start = t.rfind(",") + 1
+        return t[start:].strip(), start
+
+    def _vorschlagen(self, _):
+        teil, _s = self._stueck()
+        if len(teil) < 2:
+            return self.c.popup().hide()
+        self.c.setCompletionPrefix(teil)
+        self.c.complete()
+
+    def _einsetzen(self, wahl: str):
+        _teil, start = self._stueck()
+        self.setText((self.text()[:start].rstrip() + " " if start else "") + wahl + ", ")
+
+
 class NeueMail(QDialog):
-    def __init__(self, parent, an="", betreff="", text="", demo=True, konto=None, absender=None):
+    def __init__(self, parent, an="", betreff="", text="", demo=True, konto=None, absender=None, cc="", adressen=(), antwort_auf="", references=""):
         super().__init__(parent)
         self.konto = konto
+        self.antwort_auf, self.references = antwort_auf, references
+        self.anhaenge: list[str] = []
+        self.setAcceptDrops(True)
         self.setWindowTitle("Neue Mail")
-        self.resize(640, 520)
+        self.resize(680, 600)
         self.demo = demo
         # Absender zur Wahl: alle Konten, über die gesendet werden kann; die Signatur folgt dem gewählten Konto
         self.von = QComboBox()
@@ -989,17 +1061,42 @@ class NeueMail(QDialog):
             self.konto = self.absender[i]
         self.sig_alt = (self.konto["signatur"] if self.konto is not None and "signatur" in self.konto.keys() else "") or ""
         form = QFormLayout()
-        self.an, self.betreff = QLineEdit(an), QLineEdit(betreff)
+        self.an, self.betreff = AdressEingabe(an, adressen), QLineEdit(betreff)
+        self.cc, self.bcc = AdressEingabe(cc, adressen), AdressEingabe("", adressen)
         if len(self.absender) > 1:
             form.addRow("Von", self.von)
-        form.addRow("An", self.an)
+        self.b_cc = QPushButton("Cc / Bcc")
+        self.b_cc.setFlat(True)
+        self.b_cc.clicked.connect(self.cc_zeigen)
+        zeile_an = QHBoxLayout()
+        zeile_an.addWidget(self.an, 1)
+        zeile_an.addWidget(self.b_cc)
+        form.addRow("An", zeile_an)
+        self.l_cc, self.l_bcc = QLabel("Cc"), QLabel("Bcc")
+        form.addRow(self.l_cc, self.cc)
+        form.addRow(self.l_bcc, self.bcc)
+        for w in (self.l_cc, self.cc, self.l_bcc, self.bcc):
+            w.setVisible(bool(cc) and w in (self.l_cc, self.cc))
+        self.b_cc.setVisible(not cc)
         form.addRow("Betreff", self.betreff)
         self.text = QPlainTextEdit(signatur.einsetzen(text, self.sig_alt))
         self.von.currentIndexChanged.connect(self.absender_gewechselt)
         lay = QVBoxLayout(self)
         lay.addLayout(form)
         lay.addWidget(self.text, 1)
+        self.liste = QListWidget()
+        self.liste.setMaximumHeight(84)
+        self.liste.setVisible(False)
+        self.liste.setToolTip("Doppelklick entfernt den Anhang")
+        self.liste.itemDoubleClicked.connect(self.anhang_entfernen)
+        lay.addWidget(self.liste)
         leiste = QHBoxLayout()
+        anh = QPushButton("📎  Anhängen")
+        anh.clicked.connect(self.anhang_waehlen)
+        leiste.addWidget(anh)
+        self.s_anhang = QLabel("")
+        self.s_anhang.setObjectName("klein")
+        leiste.addWidget(self.s_anhang)
         leiste.addStretch()
         ab = QPushButton("Abbrechen")
         ab.clicked.connect(self.reject)
@@ -1011,6 +1108,48 @@ class NeueMail(QDialog):
         lay.addLayout(leiste)
         self.text.moveCursor(self.text.textCursor().MoveOperation.Start)  # geschrieben wird oben, die Signatur steht darunter
         self.text.setFocus()
+
+    def cc_zeigen(self):
+        for w in (self.l_cc, self.cc, self.l_bcc, self.bcc):
+            w.setVisible(True)
+        self.b_cc.setVisible(False)
+        self.cc.setFocus()
+
+    def anhang_waehlen(self):
+        pfade, _ = QFileDialog.getOpenFileNames(self, "Dateien anhängen", str(Path.home()))
+        self.anhaenge_dazu(pfade)
+
+    def anhaenge_dazu(self, pfade):
+        for p in pfade:
+            if p and Path(p).is_file() and p not in self.anhaenge:
+                self.anhaenge.append(p)
+        self.anhang_anzeigen()
+
+    def anhang_entfernen(self, item):
+        p = item.data(Qt.ItemDataRole.UserRole)
+        if p in self.anhaenge:
+            self.anhaenge.remove(p)
+        self.anhang_anzeigen()
+
+    def anhang_anzeigen(self):
+        self.liste.clear()
+        gesamt = 0
+        for p in self.anhaenge:
+            groesse = Path(p).stat().st_size
+            gesamt += groesse
+            it = QListWidgetItem(f"📎 {Path(p).name}   ({groesse / 1024:,.0f} KB)".replace(",", "."))
+            it.setData(Qt.ItemDataRole.UserRole, p)
+            self.liste.addItem(it)
+        self.liste.setVisible(bool(self.anhaenge))
+        zu_gross = gesamt > abruf.MAX_ANHANG
+        self.s_anhang.setText(("⚠ zusammen über 25 MB, wird abgelehnt" if zu_gross else f"{len(self.anhaenge)} Anhang" + ("" if len(self.anhaenge) == 1 else "e") + f" · {gesamt / 1048576:.1f} MB") if self.anhaenge else "")
+
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        self.anhaenge_dazu([u.toLocalFile() for u in e.mimeData().urls()])
 
     def absender_gewechselt(self, i: int):
         if not (0 <= i < len(self.absender)):
@@ -1028,9 +1167,31 @@ class NeueMail(QDialog):
             self.text.textCursor().insertText(signatur.block(neu))
         self.sig_alt = neu
 
+    def kopie_ablegen(self, k, msg):
+        """Gmail legt Gesendetes selbst ab; bei allen anderen Konten kommt die Kopie per IMAP in den Gesendet-Ordner (wie bei Thunderbird)."""
+        if k["art"] == "google" or not self.parent() or not hasattr(self.parent(), "s"):
+            return
+        ziel = self.parent().s.ziel_ordner(k["id"], "gesendet")
+        if not ziel:
+            return
+        try:
+            imap = imap_fuer(k)
+            try:
+                abruf.in_gesendet_ablegen(imap, ziel[0], msg)
+            finally:
+                imap.logout()
+        except Exception as e:  # noqa: BLE001 – die Mail ist raus; die Kopie darf das nicht kippen
+            self.parent().status(f"Gesendet, aber die Kopie im Gesendet-Ordner fehlt: {str(e)[:120]}")
+
     def senden(self):
-        if not self.an.text().strip() or "@" not in self.an.text():
+        if (not self.an.text().strip() or "@" not in self.an.text()) and "@" not in self.cc.text() + self.bcc.text():
             QMessageBox.warning(self, "Senden", "Bitte eine gültige Empfängeradresse eingeben.")
+            return
+        if not self.betreff.text().strip() and QMessageBox.question(
+                self, "Ohne Betreff senden?", "Die Mail hat keinen Betreff. Trotzdem senden?") != QMessageBox.StandardButton.Yes:
+            return
+        if re.search(r"(?i)\b(anbei|angehängt|im anhang|attached|attachment)\b", self.text.toPlainText().split("\n-- ")[0]) and not self.anhaenge and QMessageBox.question(
+                self, "Anhang vergessen?", "Im Text steht etwas von einem Anhang, aber es ist nichts angehängt.\n\nTrotzdem senden?") != QMessageBox.StandardButton.Yes:
             return
         if self.demo or not self.konto or not self.konto["smtp_server"]:
             QMessageBox.information(self, "Demo", "Im Beispielpostfach wird nichts verschickt.\nMit einem echten Konto geht die Mail über SMTP raus.")
@@ -1038,12 +1199,15 @@ class NeueMail(QDialog):
         k = self.konto
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            msg = abruf.nachricht_bauen(k["adresse"], self.an.text().strip(), self.betreff.text().strip(), self.text.toPlainText())
+            msg = abruf.nachricht_bauen(k["adresse"], self.an.text().strip().rstrip(","), self.betreff.text().strip(), self.text.toPlainText(),
+                                        self.antwort_auf or None, self.cc.text().strip().rstrip(","), self.bcc.text().strip().rstrip(","),
+                                        self.anhaenge, self.references)
             smtp = smtp_fuer(k)
             try:
                 abruf.senden(smtp, msg)
             finally:
                 smtp.quit()
+            self.kopie_ablegen(k, msg)
         except Exception as e:  # noqa: BLE001
             QApplication.restoreOverrideCursor()
             QMessageBox.warning(self, "Senden fehlgeschlagen", str(e)[:300])
@@ -1182,7 +1346,10 @@ class Hauptfenster(QMainWindow):
         leiste = QHBoxLayout()
         leiste.setContentsMargins(18, 12, 18, 4)
         self.b_antwort = QPushButton("↩  Antworten")
-        self.b_antwort.clicked.connect(self.antworten)
+        self.b_antwort.clicked.connect(lambda _=False: self.antworten())
+        self.b_alle = QPushButton("↩↩  Allen")
+        self.b_alle.setToolTip("Antwort an alle Empfänger der Mail")
+        self.b_alle.clicked.connect(lambda _=False: self.antworten(alle=True))
         self.b_stern = QPushButton("★  Markieren")
         self.b_stern.clicked.connect(self.markieren)
         self.b_ungelesen = QPushButton("●  Ungelesen")
@@ -1215,7 +1382,7 @@ class Hauptfenster(QMainWindow):
         self.b_loesch.clicked.connect(lambda _=False: self.verschieben("loeschen"))
         oben = QHBoxLayout()
         oben.setContentsMargins(18, 12, 18, 0)
-        for b in (self.b_antwort, self.b_weiter, self.b_archiv, self.b_spam, self.b_loesch):
+        for b in (self.b_antwort, self.b_alle, self.b_weiter, self.b_archiv, self.b_spam, self.b_loesch):
             b.setEnabled(False)
             oben.addWidget(b)
         oben.addStretch()
@@ -1535,7 +1702,7 @@ class Hauptfenster(QMainWindow):
         n = self.s.nachricht(z["id"])
         if not n["gelesen"]:
             self.s.lesen_setzen(n["id"], True)
-        for b in (self.b_antwort, self.b_weiter, self.b_stern, self.b_ungelesen):
+        for b in (self.b_antwort, self.b_alle, self.b_weiter, self.b_stern, self.b_ungelesen):
             b.setEnabled(True)
         for b in (self.b_archiv, self.b_spam, self.b_loesch):
             b.setEnabled(not self.demo)  # brauchen den Server
@@ -1668,13 +1835,13 @@ class Hauptfenster(QMainWindow):
         self._ordner_fuellen()
 
     # ---------- Aktionen ----------
-    def antworten(self):
+    def antworten(self, alle=False):
         z = self.aktuelle()
         if z:
             n = self.s.nachricht(z["id"])
-            e = mailleser.antwort_entwurf(n)
             absender = next((k for k in self.s.konten() if k["id"] == n["konto"]), None)  # Antwort geht vom Konto, das die Mail bekam
-            self.neue_mail(e["an"], e["betreff"], e["text"], konto=absender)
+            e = mailleser.antwort_entwurf(n, absender["adresse"] if absender else "", alle=bool(alle))
+            self.neue_mail(e["an"], e["betreff"], e["text"], konto=absender, cc=e["cc"], antwort_auf=e["msgid"])
 
     def weiterleiten(self):
         z = self.aktuelle()
@@ -1734,9 +1901,10 @@ class Hauptfenster(QMainWindow):
                     self.status("Termin gespeichert")
                     self.kalender_abgleichen()
 
-    def neue_mail(self, an="", betreff="", text="", konto=None):
+    def neue_mail(self, an="", betreff="", text="", konto=None, cc="", antwort_auf="", references=""):
         konto = konto or self.konto or next((k for k in self.s.konten() if k["smtp_server"]), None)
-        NeueMail(self, an, betreff, text, demo=self.demo, konto=konto, absender=self.s.konten()).exec()
+        NeueMail(self, an, betreff, text, demo=self.demo, konto=konto, absender=self.s.konten(), cc=cc, adressen=self.s.adressen(),
+                 antwort_auf=antwort_auf, references=references).exec()
 
     def markieren(self):
         z = self.aktuelle()
@@ -1819,7 +1987,11 @@ class Hauptfenster(QMainWindow):
             QTimer.singleShot(500, self.kalender_abgleichen)
 
     def schalter_zeigen(self):
+        vorher = {k["id"] for k in self.s.konten()}
         SchalterDialog(self, self.s).exec()
+        if {k["id"] for k in self.s.konten()} != vorher:      # ein Konto wurde entfernt
+            self.konten_laden()
+            self.demo = not self.s.konten()
         self.ordner_laden()
 
     def termin_aus_mail(self):
