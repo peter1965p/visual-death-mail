@@ -7,6 +7,7 @@ die Volltextsuche (FTS5) braucht kein Netz und antwortet in Millisekunden.
 
 ## Was es heute kann (Version 0.15)
 
+- **Aufgeräumte Ordner:** leere Doppel von Entwürfe, Gesendet, Spam und Papierkorb (Gmail-Altlasten) werden nicht angezeigt; Ordner mit Mails bleiben, auf dem Server ändert sich nichts. Schalter unter Einstellungen → Allgemein.
 - **HTML-Signaturen für jedes Konto:** mit Logo, Farben, Tabellen und Links. In den Einstellungen unter Signaturen gibt es neben „Einfacher Text“
   den Reiter „HTML“ mit Vorschau; „Aus Thunderbird übernehmen“ (je Konto) und „Alle aus Thunderbird holen“ übernehmen die vorhandenen,
   „Bild einfügen“ bettet ein Logo ein. Beim Verfassen steht die Signatur des gewählten Kontos als Vorschau unter dem Text; gesendet wird eine

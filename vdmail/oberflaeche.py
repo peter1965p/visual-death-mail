@@ -1734,6 +1734,23 @@ class Hauptfenster(QMainWindow):
                "trash": "Papierkorb", "deleted items": "Papierkorb", "deleted": "Papierkorb", "junk": "Spam", "junk e-mail": "Spam",
                "all mail": "Alle Nachrichten", "starred": "Markiert"}
 
+    @staticmethod
+    def ohne_leere_doppel(eintraege):
+        """Entwürfe, Gesendet, Spam, Papierkorb: gibt es dieselbe Rolle mehrfach (Altlasten von Gmail, Thunderbird, Mailspring), bleiben leere Doppel
+        weg. Ein Ordner je Rolle bleibt immer, Ordner mit Mails nie betroffen. Nur die Anzeige ändert sich, auf dem Server bleibt alles."""
+        nach_rolle: dict[int, list] = {}
+        for e in eintraege:
+            if 1 <= e[0] <= 6 and len(e[1]) == 1:
+                nach_rolle.setdefault(e[0], []).append(e)
+        weg = set()
+        for gruppe in nach_rolle.values():
+            if len(gruppe) < 2:
+                continue
+            mit = [e for e in gruppe if e[2]["gesamt"]]
+            leer = [e for e in gruppe if not e[2]["gesamt"]]
+            weg.update(id(e) for e in (leer if mit else leer[1:]))
+        return [e for e in eintraege if id(e) not in weg]
+
     @classmethod
     def ordner_art(cls, name: str):
         """(Symbol, Rang, Anzeigename) eines Ordners aus seinem Namen; die üblichen englischen Namen werden deutsch gezeigt."""
@@ -1792,6 +1809,8 @@ class Hauptfenster(QMainWindow):
                     teile = teile[1:]  # wie Thunderbird: die Gmail-Sammelmappe wird nicht gezeigt
                 if teile:
                     eintraege.append((self.ordner_art(teile[-1])[1], teile, o))
+            if self.einst.value("ordner_leer_aus", "1") in ("1", 1, True, "true"):
+                eintraege = self.ohne_leere_doppel(eintraege)
             gruppen = {}
             for rang, teile, o in sorted(eintraege, key=lambda e: (e[0], [t.lower() for t in e[1]])):
                 eltern = kopf
@@ -2244,6 +2263,8 @@ class Hauptfenster(QMainWindow):
             z = self.aktuelle()
             if self.html_id is not None and z and z["id"] == self.html_id:
                 self.html_zeigen()
+        if d.get("ordner_leer_aus") != alt.get("ordner_leer_aus"):
+            self._ordner_fuellen()
         if d["abruf_minuten"] * 60_000 != self.auto.interval():
             self.auto.setInterval(d["abruf_minuten"] * 60_000)
 

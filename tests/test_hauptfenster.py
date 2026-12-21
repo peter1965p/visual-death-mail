@@ -121,3 +121,60 @@ class Zusammenhalt(unittest.TestCase):
         for name in ("kalender_verbinden", "pruefen", "entfernen", "aufbauen"):
             self.assertTrue(hasattr(oberflaeche.KontenSeite, name), name)
         self.assertFalse(hasattr(oberflaeche.KalenderThread, "pruefen"))
+
+
+class Doppelordner(unittest.TestCase):
+    """Die Gmail-Altlasten aus dem echten Postfach: je Rolle mehrere Ordner, die zweiten leer."""
+    ORDNER = {"INBOX": 5, "[Google Mail]/Entw&APw-rfe": 4, "Drafts": 7, "Entw&APw-rfe": 0, "Trash": 18, "[Gmail]/Trash": 0,
+              "[Google Mail]/Papierkorb": 0, "[Google Mail]/Spam": 467, "Junk": 0, "Junk-E-Mail": 0, "[Google Mail]/Gesendet": 3,
+              "Notes": 0, "Work": 0}
+
+    def baue(self, ordner):
+        self.pfad = os.path.join(tempfile.mkdtemp(), "m.db")
+        s = Speicher(self.pfad)
+        kid = s.konto_einrichten("T", "t@gmail.com", "t@gmail.com", "imap.gmail.com", "smtp.gmail.com")
+        for name, n in ordner.items():
+            oid = s.ordner_id(kid, name)
+            for i in range(n):
+                s.db.execute("insert into nachrichten(konto, ordner, uid, von, von_adresse, an, betreff, datum, gelesen, text) values (?,?,?,'a','a@b.de','','x',1,1,'')", (kid, oid, i + 1))
+        s.db.commit()
+        f = oberflaeche.Hauptfenster(s, self.pfad, demo=False)
+        f.auto.stop()
+        return f
+
+    def namen(self, f):
+        liste = []
+        def lauf(it):
+            for i in range(it.childCount()):
+                c = it.child(i)
+                liste.append(c.text(0).split("  ", 1)[-1])
+                lauf(c)
+        for i in range(f.baum.topLevelItemCount()):
+            lauf(f.baum.topLevelItem(i))
+        return liste
+
+    def test_leere_doppel_sind_weg_gefuellte_bleiben(self):
+        f = self.baue(self.ORDNER)
+        n = self.namen(f)
+        f.close()
+        self.assertEqual(n.count("Entwürfe"), 2)        # beide mit Mails (4 und 7) bleiben
+        self.assertEqual(n.count("Papierkorb"), 1)      # nur der mit den 18 Mails
+        self.assertEqual(n.count("Spam"), 1)            # Junk und Junk-E-Mail (leer) weg, Spam mit 467 bleibt
+        self.assertIn("Notes", n)                        # eigene leere Ordner bleiben
+        self.assertIn("Work", n)
+
+    def test_einer_je_rolle_bleibt_auch_wenn_alle_leer(self):
+        f = self.baue({"INBOX": 1, "Trash": 0, "[Gmail]/Trash": 0, "Drafts": 0})
+        n = self.namen(f)
+        f.close()
+        self.assertEqual(n.count("Papierkorb"), 1)
+        self.assertEqual(n.count("Entwürfe"), 1)
+
+    def test_schalter_aus_zeigt_alles_wieder(self):
+        f = self.baue(self.ORDNER)
+        f.einst.setValue("ordner_leer_aus", "0")
+        f._ordner_fuellen()
+        n = self.namen(f)
+        f.close()
+        self.assertEqual(n.count("Papierkorb"), 3)
+        self.assertEqual(n.count("Entwürfe"), 3)

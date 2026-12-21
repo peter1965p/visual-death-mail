@@ -25,7 +25,8 @@ def lesen(einst) -> dict:
             "akzent": akzent if akzent in AKZENTE else "orange",
             "schrift": str(einst.value("schrift", STANDARD_SCHRIFT)) or STANDARD_SCHRIFT,
             "groesse": min(20, max(10, groesse)),
-            "abruf_minuten": minuten if minuten in ABRUF_MINUTEN else 2}
+            "abruf_minuten": minuten if minuten in ABRUF_MINUTEN else 2,
+            "ordner_leer_aus": str(einst.value("ordner_leer_aus", "1")) in ("1", "true", "True")}
 
 
 def _karte() -> tuple[QFrame, QVBoxLayout]:
@@ -183,6 +184,10 @@ class EinstellungenDialog(QDialog):
         self.updates.setChecked(str(self.einst.value("update_pruefen", "1")) == "1")
         self.updates.toggled.connect(lambda v: self._setzen(update_pruefen="1" if v else "0"))
         kl.addWidget(self.updates)
+        self.leer_aus = QCheckBox("Leere Doppelordner ausblenden (z. B. zweiter „Entwürfe“ ohne Mails)")
+        self.leer_aus.setChecked(str(self.einst.value("ordner_leer_aus", "1")) == "1")
+        self.leer_aus.toggled.connect(lambda v: self._setzen(ordner_leer_aus="1" if v else "0"))
+        kl.addWidget(self.leer_aus)
         lay.addWidget(k)
         lay.addStretch()
         return w
