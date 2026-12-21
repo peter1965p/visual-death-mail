@@ -16,7 +16,7 @@ from PyQt6.QtWidgets import (QSystemTrayIcon, QApplication, QComboBox, QDialog, 
 
 import json
 
-from . import VERSION, autokonfig, signatur, ablage, abruf, aufruf, bilder, einladung, gkalender, google, kalender, kalender_ansicht, karte, ki, mailleser, schluessel, thunderbird, todespost, update_ui
+from . import VERSION, adressbuch_ansicht, einstellungen_ansicht, leiste as seitenleiste, autokonfig, signatur, ablage, abruf, aufruf, bilder, einladung, gkalender, google, kalender, kalender_ansicht, karte, ki, mailleser, schluessel, thunderbird, todespost, update_ui
 
 BLAU, ORANGE, GRUEN = "#5aa0e6", "#f5a623", "#39ff14"  # Grün nur für „NEU“
 ICON = Path(__file__).parent / "assets" / "vdmail.svg"
@@ -79,25 +79,26 @@ class Splash(QWidget):
         p.drawRoundedRect(QRectF(34, 288, 240, 5), 2.5, 2.5)
         p.setBrush(QColor("#3b8cff"))
         p.drawRoundedRect(QRectF(34, 288, 240 * self.anteil, 5), 2.5, 2.5)
-STIL = f"""
-* {{ font-family: "Noto Sans", sans-serif; font-size: 13px; color: #e7e8ec; }}
+def stil(blau=BLAU, orange=ORANGE, schrift="Noto Sans", groesse=13):
+    return f"""
+* {{ font-family: "{schrift}", "Noto Sans", sans-serif; font-size: {groesse}px; color: #e7e8ec; }}
 QMainWindow, QDialog, QWidget#grund {{ background: #1a1c22; }}
 QWidget#seite {{ background: #1c1e24; border-right: 1px solid #383b47; }}
 QLineEdit, QPlainTextEdit {{ background: #1d1f26; border: 1px solid #383b47; border-radius: 8px; padding: 8px 10px; }}
-QLineEdit:focus, QPlainTextEdit:focus {{ border-color: {BLAU}; }}
+QLineEdit:focus, QPlainTextEdit:focus {{ border-color: {blau}; }}
 QSpinBox {{ background: #1d1f26; border: 1px solid #383b47; border-radius: 8px; padding: 7px 8px; color: #e7e8ec; }}
 QSpinBox::up-button, QSpinBox::down-button {{ width: 0; border: 0; }}
 QPushButton {{ background: transparent; border: 1px solid #383b47; border-radius: 8px; padding: 7px 14px; }}
-QPushButton:hover {{ border-color: {BLAU}; }}
-QPushButton#voll {{ background: {ORANGE}; color: #1a1c22; border-color: {ORANGE}; font-weight: 700; }}
-QPushButton#blau {{ border-color: {BLAU}; color: {BLAU}; }}
+QPushButton:hover {{ border-color: {blau}; }}
+QPushButton#voll {{ background: {orange}; color: #1a1c22; border-color: {orange}; font-weight: 700; }}
+QPushButton#blau {{ border-color: {blau}; color: {blau}; }}
 QListWidget {{ background: transparent; border: 0; outline: 0; }}
 QListWidget::item {{ padding: 8px 12px; border-radius: 8px; margin: 1px 6px; }}
-QListWidget::item:selected {{ background: #2c303b; color: {ORANGE}; }}
+QListWidget::item:selected {{ background: #2c303b; color: {orange}; }}
 QTreeWidget {{ background: transparent; border: 0; outline: 0; }}
 QTreeWidget::item {{ padding: 5px 4px; margin: 0; }}
 QTreeWidget::item:hover {{ background: #232630; }}
-QTreeWidget::item:selected {{ background: #2c303b; color: {ORANGE}; }}
+QTreeWidget::item:selected {{ background: #2c303b; color: {orange}; }}
 QTreeWidget::branch {{ background: transparent; }}
 QTreeWidget::branch:selected {{ background: #2c303b; }}
 QListView {{ background: #1a1c22; border: 0; outline: 0; }}
@@ -107,12 +108,23 @@ QLabel#klein {{ color: #9a9eab; font-size: 11px; }}
 QFrame#karte {{ background: #252833; border: 1px solid #383b47; border-radius: 12px; }}
 QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
 QScrollBar::handle:vertical {{ background: #383b47; border-radius: 4px; min-height: 30px; }}
-QScrollBar::handle:vertical:hover {{ background: {BLAU}; }}
+QScrollBar::handle:vertical:hover {{ background: {blau}; }}
 QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::sub-page {{ background: none; height: 0; width: 0; }}
 QScrollBar:horizontal {{ height: 0; }}
+QFrame#leiste, QWidget#leiste {{ background: #15171c; border-right: 1px solid #383b47; }}
+QPushButton#leistenknopf {{ border: 0; border-radius: 10px; font-size: 17px; padding: 0; background: transparent; }}
+QPushButton#leistenknopf:hover {{ background: #232630; }}
+QPushButton#leistenknopf[aktiv="true"] {{ background: #2c303b; color: {orange}; }}
+QListWidget#einstnav {{ background: #1c1e24; border-right: 1px solid #383b47; padding-top: 12px; }}
+QComboBox {{ background: #1d1f26; border: 1px solid #383b47; border-radius: 8px; padding: 7px 10px; }}
+QComboBox QAbstractItemView {{ background: #1d1f26; selection-background-color: #2c303b; }}
+QCheckBox {{ padding: 4px 0; }}
 QStatusBar {{ background: #1c1e24; color: #9a9eab; padding-left: 10px; }}
 QStatusBar QLabel {{ color: #9a9eab; }}
 """
+
+
+STIL = stil()
 
 
 def kurz_datum(ts: int | None) -> str:
@@ -407,11 +419,13 @@ class NachladeThread(QThread):
 
 class SignaturDialog(QDialog):
     """Pro Konto eine eigene Signatur. Sie wird bei neuen Mails, Antworten und Weiterleitungen dieses Kontos eingesetzt."""
-    def __init__(self, parent, speicher):
+    def __init__(self, parent, speicher, eingebettet=False):
         super().__init__(parent)
         self.s = speicher
         self.setWindowTitle("Signaturen")
         self.resize(720, 460)
+        if eingebettet:                      # als Seite im Einstellungsfenster, nicht als eigenes Fenster
+            self.setWindowFlags(Qt.WindowType.Widget)
         self.konten = [dict(k) for k in speicher.konten()]
         self.aktuell = None
         lay = QVBoxLayout(self)
@@ -443,7 +457,10 @@ class SignaturDialog(QDialog):
         fertig = QPushButton("Fertig")
         fertig.clicked.connect(self.fertig)
         leiste.addWidget(self.speichern_knopf)
-        leiste.addWidget(fertig)
+        if not eingebettet:
+            leiste.addWidget(fertig)
+        else:
+            fertig.hide()
         lay.addLayout(leiste)
         if self.konten:
             self.liste.setCurrentRow(0)
@@ -485,63 +502,82 @@ class SignaturDialog(QDialog):
         self.accept()
 
 
-class SchalterDialog(QDialog):
-    """Pro Konto: im gemeinsamen Posteingang zeigen? Von der KI lesen lassen?"""
-    def __init__(self, parent, speicher):
+class KontenSeite(QWidget):
+    """Konten im Einstellungsfenster: je Konto Server, Schalter („In Alle Konten“, „KI darf lesen“), Prüfen, Entfernen; oben „Konto hinzufügen“."""
+    geaendert = pyqtSignal()
+
+    def __init__(self, parent, speicher, hinzufuegen):
         super().__init__(parent)
-        self.setWindowTitle("Konten-Schalter")
-        self.resize(560, 300)
-        lay = QVBoxLayout(self)
-        for k in speicher.konten():
-            z = QHBoxLayout()
-            z.addWidget(QLabel(k["adresse"]), 1)
-            for feld, name in (("gemeinsam", "In „Alle Konten“"), ("ki", "KI darf lesen")):
-                c = QCheckBox(name)
-                c.setChecked(bool(k[feld]))
-                c.toggled.connect(lambda w, kid=k["id"], f=feld: speicher.schalter_setzen(kid, f, w))
-                z.addWidget(c)
+        self.s, self.hinzufuegen = speicher, hinzufuegen
+        self.lay = QVBoxLayout(self)
+        self.lay.setContentsMargins(0, 6, 0, 0)
+        self.aufbauen()
+
+    def aufbauen(self):
+        while self.lay.count():
+            it = self.lay.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+            elif it.layout():
+                self._leeren(it.layout())
+        kopf = QHBoxLayout()
+        neu = QPushButton("＋  Konto hinzufügen")
+        neu.setObjectName("voll")
+        neu.clicked.connect(self._neu)
+        kopf.addWidget(neu)
+        kopf.addStretch()
+        self.lay.addLayout(kopf)
+        for k in self.s.konten():
+            karte = QFrame()
+            karte.setObjectName("karte")
+            kl = QVBoxLayout(karte)
+            kl.setContentsMargins(16, 12, 16, 12)
+            kopfzeile = QHBoxLayout()
+            titel = QLabel(f"<b>{html.escape(k['adresse'])}</b>")
+            kopfzeile.addWidget(titel, 1)
             if k["art"] == "google":
                 kb = QPushButton("Kalender ✓" if k["kalender"] else "📅 Kalender verbinden")
-                kb.clicked.connect(lambda _=False, konto=dict(k), knopf=kb: self.kalender_verbinden(speicher, konto, knopf))
-                z.addWidget(kb)
+                kb.clicked.connect(lambda _=False, konto=dict(k), knopf=kb: self.kalender_verbinden(self.s, konto, knopf))
+                kopfzeile.addWidget(kb)
             else:
                 pb = QPushButton("Prüfen")
                 pb.setToolTip("Meldet sich mit dem gespeicherten Kennwort an Eingangs- und Ausgangsserver an")
                 pb.clicked.connect(lambda _=False, konto=dict(k): self.pruefen(konto))
-                z.addWidget(pb)
+                kopfzeile.addWidget(pb)
             eb = QPushButton("Entfernen")
-            eb.clicked.connect(lambda _=False, konto=dict(k): self.entfernen(speicher, konto))
-            z.addWidget(eb)
-            lay.addLayout(z)
+            eb.clicked.connect(lambda _=False, konto=dict(k): self.entfernen(self.s, konto))
+            kopfzeile.addWidget(eb)
+            kl.addLayout(kopfzeile)
+            server = ("Google (OAuth)" if k["art"] == "google" else "Kein Server hinterlegt (Beispielkonto)" if not k["imap_server"] else
+                      f"Eingang {k['imap_server']}:{k['imap_port'] or 993} · Ausgang {k['smtp_server'] or '–'}:{k['smtp_port'] or 465}")
+            info = QLabel(html.escape(server))
+            info.setObjectName("klein")
+            kl.addWidget(info)
+            z = QHBoxLayout()
+            for feld, name in (("gemeinsam", "In „Alle Konten“"), ("ki", "KI darf lesen")):
+                c = QCheckBox(name)
+                c.setChecked(bool(k[feld]))
+                c.toggled.connect(lambda w, kid=k["id"], f=feld: self.s.schalter_setzen(kid, f, w))
+                z.addWidget(c)
+            z.addStretch()
+            kl.addLayout(z)
+            self.lay.addWidget(karte)
+        if not self.s.konten():
+            self.lay.addWidget(QLabel("Noch kein Konto eingerichtet."))
         self.meldung = QLabel("")
         self.meldung.setWordWrap(True)
-        lay.addWidget(self.meldung)
-        lay.addStretch()
-        fertig = QPushButton("Fertig")
-        fertig.clicked.connect(self.accept)
-        lay.addWidget(fertig)
+        self.lay.addWidget(self.meldung)
+        self.lay.addStretch()
 
+    def _leeren(self, lay):
+        while lay.count():
+            it = lay.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
 
-class KalenderThread(QThread):
-    """Gleicht die Google-Kalender aller verbundenen Konten ab."""
-    fertig = pyqtSignal(str)
-
-    def __init__(self, pfad):
-        super().__init__()
-        self.pfad = pfad
-
-    @_aufraeumen
-    def run(self):
-        from .speicher import Speicher
-        s = Speicher(self.pfad)
-        texte = []
-        for k in s.db.execute("select * from konten where kalender=1").fetchall():
-            try:
-                z = gkalender.abgleichen(s.db, k["id"], gkalender.anfrage_mit(google.zugriff(k["adresse"], schluessel.holen)))
-                texte.append(f"Kalender abgeglichen: {z['neu']} neu, {z['geaendert']} geändert, {z['weg']} entfernt, {z['hoch']} zu Google")
-            except Exception as e:  # noqa: BLE001
-                texte.append(str(e)[:200])
-        self.fertig.emit(" · ".join(texte) or "Noch kein Google-Kalender verbunden.")
+    def _neu(self):
+        self.hinzufuegen()     # kümmert sich selbst um Ansicht und Abruf
+        self.aufbauen()
 
     def pruefen(self, konto):
         kennwort = schluessel.holen(konto["adresse"])
@@ -568,7 +604,8 @@ class KalenderThread(QThread):
                 schluessel.loeschen(name)
             except Exception:  # noqa: BLE001 – ein fehlender Eintrag ist kein Problem
                 pass
-        self.accept()
+        self.aufbauen()
+        self.geaendert.emit()
 
     def kalender_verbinden(self, speicher, konto, knopf):
         roh = schluessel.holen(google.CLIENT_SCHLUESSEL)
@@ -1222,7 +1259,9 @@ class Hauptfenster(QMainWindow):
         self.s, self.pfad, self.demo = speicher, pfad, demo
         self.setWindowTitle(f"Visual Death Mail {VERSION}")
         self.resize(1360, 820)
-        self.setStyleSheet(STIL)
+        self.einst = QSettings("visual-death", "mail")
+        self.aussehen = einstellungen_ansicht.lesen(self.einst)
+        self.setStyleSheet(self.stil_jetzt())
         self.konto = (speicher.konten() or [None])[0]
         self.alle = len(speicher.konten()) > 1  # gemeinsamer Posteingang ist die Startansicht, sobald es mehrere Konten gibt
         if self.alle:
@@ -1241,7 +1280,15 @@ class Hauptfenster(QMainWindow):
         grund.setObjectName("grund")
         self.seiten = QStackedWidget()  # Mails und Planung im selben Fenster
         self.seiten.addWidget(grund)
-        self.setCentralWidget(self.seiten)
+        zentrum = QWidget()   # links die schmale Leiste (liegt beim Aufklappen über dem Inhalt), rechts die Ansichten
+        zl = QHBoxLayout(zentrum)
+        zl.setContentsMargins(0, 0, 0, 0)
+        zl.setSpacing(0)
+        zl.addWidget(seitenleiste.Leiste.platzhalter())
+        zl.addWidget(self.seiten, 1)
+        self.setCentralWidget(zentrum)
+        self.leiste = seitenleiste.Leiste(zentrum)
+        self.adressbuch = None
         self.planung = None
         wurzel = QHBoxLayout(grund)
         wurzel.setContentsMargins(0, 0, 0, 0)
@@ -1280,25 +1327,14 @@ class Hauptfenster(QMainWindow):
         self.baum.itemCollapsed.connect(lambda it: self._zu.add(it.data(0, Qt.ItemDataRole.UserRole)))
         self.baum.itemExpanded.connect(lambda it: self._zu.discard(it.data(0, Qt.ItemDataRole.UserRole)))
         sl.addWidget(self.baum, 1)
-        ab = QPushButton("⟳  Abrufen")
-        ab.clicked.connect(self.abrufen)
-        ko = QPushButton("＋  Konto")
-        ko.clicked.connect(self.konto_hinzufuegen)
-        kb = QPushButton("✦  KI-Tagesübersicht")
-        kb.setObjectName("blau")
-        kb.clicked.connect(self.ki_starten)
-        kal = QPushButton("📅  Kalender")
-        kal.clicked.connect(lambda _=False: self.kalender_zeigen())
-        sch = QPushButton("⚙  Schalter")
-        sch.clicked.connect(lambda _=False: self.schalter_zeigen())
-        sig = QPushButton("✍  Signaturen")
-        sig.clicked.connect(lambda _=False: SignaturDialog(self, self.s).exec())
-        for paar in ((ab, ko), (kb,), (kal, sch), (sig,)):
-            bx = QHBoxLayout()
-            bx.setContentsMargins(14, 0, 14, 6)
-            for b_ in paar:
-                bx.addWidget(b_)
-            sl.addLayout(bx)
+        self.leiste.eintrag("mail", "✉", "Mail", self.mail_zeigen)
+        self.leiste.eintrag("abrufen", "⟳", "Abrufen", self.abrufen, "Neue Post abrufen (Strg+R)")
+        self.leiste.eintrag("ki", "✦", "KI-Tagesübersicht", self.ki_starten)
+        self.leiste.eintrag("kalender", "📅", "Kalender", self.kalender_zeigen, "Kalender (Strg+T)")
+        self.leiste.eintrag("adressbuch", "👥", "Adressbuch", self.adressbuch_zeigen)
+        self.leiste.eintrag("einstellungen", "⚙", "Einstellungen", self.einstellungen_zeigen, unten=True)
+        self.leiste.markieren("mail")
+        self.seiten.currentChanged.connect(self.leiste_markieren)
 
         # Mitte
         mitte = QWidget()
@@ -1357,8 +1393,7 @@ class Hauptfenster(QMainWindow):
         self.b_bilder = QPushButton("🖼  Mit Bildern")
         self.b_bilder.setToolTip("Lädt die Bilder dieser Mail und zeigt sie an (Tracking-Pixel bleiben blockiert)")
         self.b_bilder.clicked.connect(lambda _=False: self.bilder_laden())
-        self.einst = QSettings("visual-death", "mail")
-        self.hell = self.einst.value("hell", "0") in ("1", 1, True, "true")
+        self.hell = self.aussehen["hell"]
         self.b_modus = QPushButton()
         self.b_modus.setToolTip("Mails mit Bildern hell oder dunkel anzeigen")
         self.b_modus.clicked.connect(self.modus_umschalten)
@@ -1457,7 +1492,7 @@ class Hauptfenster(QMainWindow):
         self.abruf_thread = None
         self.auffrisch_zeit = QTimer(self, singleShot=True, interval=1500)
         self.auffrisch_zeit.timeout.connect(self.auffrischen)
-        self.auto = QTimer(self, interval=120_000)
+        self.auto = QTimer(self, interval=self.aussehen["abruf_minuten"] * 60_000)
         self.auto.timeout.connect(self.abrufen)
         if not demo:
             self.auto.start()
@@ -1986,12 +2021,57 @@ class Hauptfenster(QMainWindow):
         if self.kalender_nochmal:
             QTimer.singleShot(500, self.kalender_abgleichen)
 
+    # ---------- Leiste, Adressbuch, Einstellungen ----------
+    def stil_jetzt(self) -> str:
+        a = self.aussehen
+        return stil(orange=einstellungen_ansicht.AKZENTE[a["akzent"]][1], schrift=a["schrift"], groesse=a["groesse"])
+
+    def leiste_markieren(self, _=None):
+        w = self.seiten.currentWidget()
+        self.leiste.markieren("kalender" if w is self.planung and self.planung else "adressbuch" if w is self.adressbuch and self.adressbuch else "mail")
+
+    def mail_zeigen(self):
+        self.seiten.setCurrentIndex(0)
+
+    def adressbuch_zeigen(self):
+        if self.adressbuch is None:
+            self.adressbuch = adressbuch_ansicht.AdressbuchAnsicht(self.s, lambda an: self.neue_mail(an), self.status)
+            self.seiten.addWidget(self.adressbuch)
+        else:
+            self.adressbuch.aktualisieren()
+        self.seiten.setCurrentWidget(self.adressbuch)
+
+    def aussehen_anwenden(self, d: dict):
+        """Wird bei jeder Änderung im Einstellungsfenster aufgerufen: alles gilt sofort."""
+        alt, self.aussehen = self.aussehen, d
+        if (d["akzent"], d["schrift"], d["groesse"]) != (alt["akzent"], alt["schrift"], alt["groesse"]):
+            self.setStyleSheet(self.stil_jetzt())
+        if d["hell"] != self.hell:
+            self.hell = d["hell"]
+            self.modus_text()
+            z = self.aktuelle()
+            if self.html_id is not None and z and z["id"] == self.html_id:
+                self.html_zeigen()
+        if d["abruf_minuten"] * 60_000 != self.auto.interval():
+            self.auto.setInterval(d["abruf_minuten"] * 60_000)
+
+    def einstellungen_zeigen(self, start=None):
+        konten = KontenSeite(None, self.s, self.konto_hinzufuegen)
+        konten.geaendert.connect(self.konten_geaendert)
+        sig = SignaturDialog(None, self.s, eingebettet=True)
+        d = einstellungen_ansicht.EinstellungenDialog(self, self.einst, self.aussehen_anwenden, [("Konten", konten), ("Signaturen", sig)], start)
+        d.exec()
+        sig.speichern(still=True)
+        self.ordner_laden()
+
     def schalter_zeigen(self):
-        vorher = {k["id"] for k in self.s.konten()}
-        SchalterDialog(self, self.s).exec()
-        if {k["id"] for k in self.s.konten()} != vorher:      # ein Konto wurde entfernt
-            self.konten_laden()
-            self.demo = not self.s.konten()
+        self.einstellungen_zeigen("Konten")
+
+    def konten_geaendert(self):
+        """Ein Konto kam dazu oder fiel weg: Ansicht und Abruf anpassen."""
+        konten = self.s.konten()
+        self.demo = not konten
+        self.konten_laden(None if len(konten) != 1 else konten[0]["id"])
         self.ordner_laden()
 
     def termin_aus_mail(self):

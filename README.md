@@ -5,7 +5,16 @@ die Volltextsuche (FTS5) braucht kein Netz und antwortet in Millisekunden.
 
 ![Posteingang mit Leser](docs/mail.png)
 
-## Was es heute kann (Version 0.13)
+## Was es heute kann (Version 0.14)
+
+- **Schmale Leiste am linken Rand** wie bei Thunderbird: Mail, Abrufen, KI-Tagesübersicht, Kalender, Adressbuch und unten Einstellungen. Nur Symbole;
+  fährt man mit der Maus drüber, klappt sie mit Namen über den Inhalt auf (schiebt nichts weg) und danach wieder zu.
+- **Adressbuch:** eigene Kontakte mit Name, Adresse, Telefon, Firma und Notiz, Suche, „Mail schreiben“, Übernahme der Menschen aus deinen Mails
+  (ohne Newsletter und Systemadressen) und Import von vCard-Dateien (.vcf). Die Kontakte erscheinen als Vorschläge beim Schreiben.
+- **Einstellungen** (⚙): Konten (hinzufügen, prüfen, entfernen, Schalter), Signaturen, Design (Akzentfarbe, Mails mit Bildern hell oder dunkel),
+  Schrift (Art und Größe), Allgemein (Abruftakt, Todespost, Update-Suche). Änderungen gelten sofort und bleiben gespeichert.
+
+## Davor (Version 0.13)
 
 - **Neues Konto wie bei Thunderbird:** nur die Adresse tippen, die Server erscheinen von selbst (eingebaute Liste, Mozilla-Anbieterdatenbank,
   Konfiguration des Anbieters, MX-Eintrag, sonst gängige Rechnernamen; Klartext-Server werden nie genommen). Vor dem Speichern wird die

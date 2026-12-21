@@ -1,0 +1,114 @@
+"""Hauptfenster mit Leiste, Adressbuch und Einstellungen (Beispielpostfach, ohne Bildschirm und ohne eigene Einstellungsdatei)."""
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from PyQt6.QtCore import QSettings  # noqa: E402
+from PyQt6.QtTest import QTest  # noqa: E402
+from PyQt6.QtWidgets import QApplication  # noqa: E402
+
+from vdmail import demo, einstellungen_ansicht, oberflaeche  # noqa: E402
+from vdmail.speicher import Speicher  # noqa: E402
+
+app = QApplication.instance() or QApplication([])
+QSettings.setDefaultFormat(QSettings.Format.IniFormat)
+QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, tempfile.mkdtemp())
+
+
+class Fenster(unittest.TestCase):
+    def setUp(self):
+        QSettings("visual-death", "mail").clear()
+        self.pfad = os.path.join(tempfile.mkdtemp(), "m.db")
+        self.s = Speicher(self.pfad)
+        demo.fuellen(self.s)
+        self.f = oberflaeche.Hauptfenster(self.s, self.pfad, demo=True)
+        self.f.show()
+        QTest.qWait(50)
+
+    def tearDown(self):
+        self.f.close()
+
+    def test_leiste_hat_alle_eintraege_und_schaltet_die_ansichten(self):
+        self.assertEqual(list(self.f.leiste.knoepfe), ["mail", "abrufen", "ki", "kalender", "adressbuch", "einstellungen"])
+        self.f.adressbuch_zeigen()
+        self.assertIs(self.f.seiten.currentWidget(), self.f.adressbuch)
+        self.assertTrue(self.f.leiste.knoepfe["adressbuch"][0].property("aktiv"))
+        self.f.kalender_zeigen()
+        self.assertTrue(self.f.leiste.knoepfe["kalender"][0].property("aktiv"))
+        self.f.mail_zeigen()
+        self.assertTrue(self.f.leiste.knoepfe["mail"][0].property("aktiv"))
+
+    def test_leiste_klappt_auf_und_zu_ohne_den_inhalt_zu_verschieben(self):
+        l = self.f.leiste
+        QTest.qWait(250)
+        l.anim.stop()                       # der unsichtbare Test-Zeiger hat sie beim Zeigen schon einmal aufgeklappt
+        l.offen = False
+        l._text()
+        l.setGeometry(0, 0, 52, l.parentWidget().height())
+        breite_inhalt = self.f.seiten.geometry().x()
+        self.assertEqual(l.width(), 52)
+        self.assertEqual(l.knoepfe["kalender"][0].text(), "📅")
+        l.enterEvent(None)
+        QTest.qWait(300)
+        self.assertGreater(l.width(), 150)
+        self.assertIn("Kalender", l.knoepfe["kalender"][0].text())
+        self.assertEqual(self.f.seiten.geometry().x(), breite_inhalt)      # Inhalt bleibt, wo er war
+        l.underMouse = lambda: False        # im Test sitzt der unsichtbare Mauszeiger auf der Leiste
+        from unittest import mock
+        with mock.patch.object(type(l), "enterEvent", lambda self, e: None):   # sonst meldet der Test-Zeiger sofort wieder „drüber“
+            l._zuklappen()
+            QTest.qWait(300)
+        self.assertEqual(l.width(), 52)
+
+    def test_seitenleiste_hat_die_alten_knoepfe_nicht_mehr(self):
+        texte = {b.text() for b in self.f.findChildren(oberflaeche.QPushButton)}
+        for weg in ("⟳  Abrufen", "＋  Konto", "📅  Kalender", "⚙  Schalter", "✍  Signaturen", "✦  KI-Tagesübersicht"):
+            self.assertNotIn(weg, texte)
+        self.assertIn("＋  Neue Mail", texte)
+
+    def test_aussehen_gilt_sofort(self):
+        self.f.aussehen_anwenden({**self.f.aussehen, "akzent": "gruen", "schrift": "DejaVu Sans", "groesse": 16, "abruf_minuten": 10, "hell": True})
+        st = self.f.styleSheet()
+        self.assertIn("#39ff14", st)
+        self.assertIn("font-size: 16px", st)
+        self.assertIn("DejaVu Sans", st)
+        self.assertEqual(self.f.auto.interval(), 600_000)
+        self.assertTrue(self.f.hell)
+
+    def test_einstellungen_speichern_und_lesen(self):
+        e = QSettings("visual-death", "mail")
+        d = einstellungen_ansicht.EinstellungenDialog(self.f, e, self.f.aussehen_anwenden, [], None)
+        d._akzent("blau")
+        d.groesse.setValue(15)
+        d.abruf.setCurrentIndex(einstellungen_ansicht.ABRUF_MINUTEN.index(5))
+        gelesen = einstellungen_ansicht.lesen(QSettings("visual-death", "mail"))
+        self.assertEqual((gelesen["akzent"], gelesen["groesse"], gelesen["abruf_minuten"]), ("blau", 15, 5))
+        self.assertEqual(self.f.auto.interval(), 300_000)
+
+    def test_kaputte_werte_fallen_auf_den_standard_zurueck(self):
+        e = QSettings("visual-death", "mail")
+        e.setValue("akzent", "pink")
+        e.setValue("schrift_groesse", "abc")
+        e.setValue("abruf_minuten", 7)
+        g = einstellungen_ansicht.lesen(e)
+        self.assertEqual((g["akzent"], g["groesse"], g["abruf_minuten"]), ("orange", 13, 2))
+        e.setValue("schrift_groesse", 99)
+        self.assertEqual(einstellungen_ansicht.lesen(e)["groesse"], 20)
+
+    def test_adressbuch_seite_speichert_und_schreibt(self):
+        self.f.adressbuch_zeigen()
+        a = self.f.adressbuch
+        a.felder["name"].setText("Anna")
+        a.felder["adresse"].setText("anna@x.de")
+        a.speichern()
+        self.assertEqual([k["adresse"] for k in self.s.adressbuch.liste()], ["anna@x.de"])
+        a.felder["adresse"].setText("kaputt")
+        a.speichern()
+        self.assertIn("gültige Adresse", a.meldung.text())
+
+
+if __name__ == "__main__":
+    unittest.main()

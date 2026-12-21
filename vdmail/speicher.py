@@ -5,6 +5,7 @@ import threading
 import time
 from pathlib import Path
 
+from .adressbuch import Adressbuch
 from .kalender import Planer, Termine
 
 SCHEMA = """
@@ -74,6 +75,7 @@ class Speicher:
             self.db.execute("alter table konten add column kalender integer not null default 0")
         if "tief" not in {r[1] for r in self.db.execute("pragma table_info(ordner)")}:
             self.db.execute("alter table ordner add column tief integer")
+        self.adressbuch = Adressbuch(self.db)
         self.termine = Termine(self.db)
         self.planer = Planer(self.db)
         self.db.commit()
@@ -134,8 +136,11 @@ class Speicher:
         zeilen = self.db.execute(
             "select von, von_adresse, count(*) c from nachrichten where von_adresse like '%@%' group by lower(von_adresse) "
             "order by c desc limit ?", (limit,)).fetchall()
-        aus = []
+        aus = list(self.adressbuch.vorschlaege())       # eigene Kontakte zuerst
+        bekannt = {k["adresse"].lower() for k in self.adressbuch.liste()}
         for z in zeilen:
+            if z["von_adresse"].lower() in bekannt:
+                continue
             name = (z["von"] or "").strip()
             aus.append(f"{name} <{z['von_adresse']}>" if name and name.lower() != z["von_adresse"].lower() and "," not in name else z["von_adresse"])
         return aus
