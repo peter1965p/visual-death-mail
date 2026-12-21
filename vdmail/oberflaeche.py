@@ -12,11 +12,11 @@ from PyQt6.QtCore import QSettings, QAbstractListModel, QModelIndex, QRect, QRec
 from PyQt6.QtGui import QImage, QTextDocument, QIcon, QLinearGradient, QPainterPath, QPixmap, QColor, QDesktopServices, QFont, QFontMetrics, QKeySequence, QPainter, QPen, QShortcut
 from PyQt6.QtWidgets import (QSystemTrayIcon, QApplication, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem, QTreeWidget, QTreeWidgetItem,
                              QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QStyledItemDelegate, QTextBrowser,
-                             QVBoxLayout, QWidget, QFormLayout, QFileDialog, QCheckBox, QStackedWidget, QHeaderView, QMenu, QToolButton)
+                             QVBoxLayout, QWidget, QFormLayout, QFileDialog, QCheckBox, QStackedWidget, QHeaderView, QMenu, QToolButton, QSpinBox)
 
 import json
 
-from . import VERSION, signatur, ablage, abruf, aufruf, bilder, einladung, gkalender, google, kalender, kalender_ansicht, karte, ki, mailleser, schluessel, thunderbird, todespost, update_ui
+from . import VERSION, autokonfig, signatur, ablage, abruf, aufruf, bilder, einladung, gkalender, google, kalender, kalender_ansicht, karte, ki, mailleser, schluessel, thunderbird, todespost, update_ui
 
 BLAU, ORANGE, GRUEN = "#5aa0e6", "#f5a623", "#39ff14"  # Grün nur für „NEU“
 ICON = Path(__file__).parent / "assets" / "vdmail.svg"
@@ -759,12 +759,22 @@ class ThunderbirdImport(QDialog):
         self.accept() if angelegt else self.reject()
 
 
-class KontoDialog(QDialog):
-    ANBIETER = {"gmail.com": ("imap.gmail.com", "smtp.gmail.com"), "googlemail.com": ("imap.gmail.com", "smtp.gmail.com"),
-                "gmx.de": ("imap.gmx.net", "mail.gmx.net"), "gmx.net": ("imap.gmx.net", "mail.gmx.net"),
-                "web.de": ("imap.web.de", "smtp.web.de"), "outlook.com": ("outlook.office365.com", "smtp.office365.com"),
-                "icloud.com": ("imap.mail.me.com", "smtp.mail.me.com")}
+class AutoThread(QThread):
+    """Sucht zur Adresse die Server (eingebaute Liste, Mozilla-Datenbank, Anbieter, MX, Ausprobieren)."""
+    fertig = pyqtSignal(str, object)
 
+    def __init__(self, adresse):
+        super().__init__()
+        self.adresse = adresse
+
+    def run(self):
+        try:
+            self.fertig.emit(self.adresse, autokonfig.finden(self.adresse))
+        except Exception:  # noqa: BLE001 – die Suche darf nie etwas kaputtmachen
+            self.fertig.emit(self.adresse, None)
+
+
+class KontoDialog(QDialog):
     def __init__(self, parent, speicher):
         super().__init__(parent)
         self.s = speicher
@@ -772,12 +782,33 @@ class KontoDialog(QDialog):
         self.resize(540, 440)
         f = QFormLayout()
         self.name, self.adresse, self.kennwort = QLineEdit(), QLineEdit(), QLineEdit()
-        self.imap, self.smtp = QLineEdit(), QLineEdit()
+        self.imap, self.smtp, self.benutzer = QLineEdit(), QLineEdit(), QLineEdit()
+        self.imap_port, self.smtp_port = QSpinBox(), QSpinBox()
+        for sp, std in ((self.imap_port, 993), (self.smtp_port, 465)):
+            sp.setRange(1, 65535)
+            sp.setValue(std)
+        self.konfig = None
+        self.gesucht = ""
         self.kennwort.setEchoMode(QLineEdit.EchoMode.Password)
         self.adresse.setPlaceholderText("du@beispiel.de")
         self.kennwort.setPlaceholderText("Kennwort oder App-Kennwort")
-        for z, w in (("Name", self.name), ("Adresse", self.adresse), ("Kennwort", self.kennwort), ("IMAP-Server", self.imap), ("SMTP-Server", self.smtp)):
+        self.benutzer.setPlaceholderText("wie die Adresse")
+        self.s_auto = QLabel("")
+        self.s_auto.setObjectName("klein")
+        self.s_auto.setWordWrap(True)
+        for z, w in (("Name", self.name), ("Adresse", self.adresse), ("Kennwort", self.kennwort)):
             f.addRow(z, w)
+        f.addRow("", self.s_auto)
+        zi, zs = QHBoxLayout(), QHBoxLayout()
+        zi.addWidget(self.imap, 1)
+        zi.addWidget(QLabel("Port"))
+        zi.addWidget(self.imap_port)
+        zs.addWidget(self.smtp, 1)
+        zs.addWidget(QLabel("Port"))
+        zs.addWidget(self.smtp_port)
+        f.addRow("Eingang (IMAP)", zi)
+        f.addRow("Ausgang (SMTP)", zs)
+        f.addRow("Benutzername", self.benutzer)
         hinweis = QLabel("Das Kennwort landet im Schlüsselbund des Systems, nicht in einer Datei. Bei Gmail, GMX und iCloud brauchst du ein App-Kennwort.")
         hinweis.setObjectName("klein")
         hinweis.setWordWrap(True)
@@ -809,7 +840,8 @@ class KontoDialog(QDialog):
         leiste.addWidget(ab)
         leiste.addWidget(ok)
         lay.addLayout(leiste)
-        self.adresse.textChanged.connect(self.vorschlag)
+        self.adresse.editingFinished.connect(self.suchen)
+        self.kennwort.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
     def aus_thunderbird(self):
         d = ThunderbirdImport(self, self.s)
@@ -862,28 +894,58 @@ class KontoDialog(QDialog):
         self.g_status.setText("Anmeldung fehlgeschlagen.")
         QMessageBox.warning(self, "Google", text)
 
-    def vorschlag(self, text):
-        d = text.split("@")[-1].lower() if "@" in text else ""
-        if d in self.ANBIETER and not self.imap.text():
-            self.imap.setText(self.ANBIETER[d][0])
-            self.smtp.setText(self.ANBIETER[d][1])
-        elif d and not self.imap.text():
-            self.imap.setPlaceholderText(f"imap.{d}")
-            self.smtp.setPlaceholderText(f"smtp.{d}")
+    def suchen(self):
+        """Server zur Adresse suchen, sobald sie fertig getippt ist (nur die Domain geht ins Netz)."""
+        a = self.adresse.text().strip()
+        if "@" not in a or a == self.gesucht:
+            return
+        self.gesucht = a
+        self.s_auto.setText("Server werden gesucht …")
+        self.athread = AutoThread(a)
+        self.athread.fertig.connect(self.gefunden)
+        self.athread.start()
+
+    def gefunden(self, adresse, k):
+        if adresse != self.adresse.text().strip():
+            return  # inzwischen eine andere Adresse
+        self.konfig = k
+        if not k:
+            self.s_auto.setText("Die Server konnten nicht gefunden werden. Bitte unten von Hand eintragen (steht beim Anbieter unter „IMAP“).")
+            return
+        self.imap.setText(k.imap_host)
+        self.imap_port.setValue(k.imap_port)
+        self.smtp.setText(k.smtp_host)
+        self.smtp_port.setValue(k.smtp_port)
+        self.benutzer.setText(k.benutzer if k.benutzer != adresse else "")
+        sicher = "verschlüsselt" if k.imap_sicherheit == "ssl" else "verschlüsselt (STARTTLS)"
+        self.s_auto.setText(f"Gefunden ({k.quelle}): {k.imap_host} / {k.smtp_host}, {sicher}. " + (k.hinweis or ""))
 
     def speichern(self):
         a, k = self.adresse.text().strip(), self.kennwort.text()
-        imap = self.imap.text().strip() or self.imap.placeholderText()
-        smtp = self.smtp.text().strip() or self.smtp.placeholderText()
+        imap = self.imap.text().strip()
+        smtp = self.smtp.text().strip()
         if "@" not in a or not k or not imap or not smtp:
-            QMessageBox.warning(self, "Konto", "Bitte Adresse, Kennwort und Server ausfüllen.")
+            QMessageBox.warning(self, "Konto", "Bitte Adresse und Kennwort eintragen; die Server werden automatisch gesucht, sonst bitte von Hand ausfüllen.")
             return
+        benutzer = self.benutzer.text().strip() or a
+        konfig = autokonfig.Konfig(imap, self.imap_port.value(), "starttls" if self.imap_port.value() == 143 else "ssl",
+                                   smtp, self.smtp_port.value(), "ssl" if self.smtp_port.value() == 465 else "starttls", benutzer)
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            ok, meldung = autokonfig.pruefen(konfig, a, k, benutzer)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if not ok:
+            r = QMessageBox.question(self, "Anmeldung prüfen", meldung + "\n\nTrotzdem speichern?",
+                                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+            if r != QMessageBox.StandardButton.Yes:
+                return
         try:
             schluessel.speichern(a, k)
         except schluessel.SchluesselFehler as e:
             QMessageBox.warning(self, "Schlüsselbund", str(e))
             return
-        self.s.konto_einrichten(self.name.text().strip() or a, a, a, imap, smtp)
+        self.s.konto_einrichten(self.name.text().strip() or a, a, benutzer, imap, smtp, self.imap_port.value(), self.smtp_port.value())
         self.accept()
 
 
@@ -1489,9 +1551,9 @@ class Hauptfenster(QMainWindow):
             warn = ('<div style="margin:12px 22px 0 22px;padding:8px 14px;background:#3f2a12;border-radius:8px;color:#f5a623">'
                     '🛡 Dieser Absender wollte mit einem Tracking-Pixel prüfen, ob du die Mail öffnest. Es wurde nichts geladen.</div>')
         anh = ""
-        if n["anhaenge"]:
-            links = " ".join(f'<a href="anhang:{i}" style="color:{BLAU};text-decoration:none">📎 {html.escape(a)}</a>'
-                             for i, a in enumerate(n["anhaenge"].split("\n")))
+        echte = [(i, a) for i, a in enumerate((n["anhaenge"] or "").split("\n")) if a and not a.startswith(mailleser.INLINE)]   # Logos und Banner im Text sind keine Anhänge
+        if echte:
+            links = " ".join(f'<a href="anhang:{i}" style="color:{BLAU};text-decoration:none">📎 {html.escape(a)}</a>' for i, a in echte)
             anh = f'<div style="margin-top:8px">{links}</div><div style="color:#7d8190;margin-top:3px">Anklicken zum Speichern</div>'
         d = datetime.fromtimestamp(n["datum"]).strftime("%A, %d. %B %Y, %H:%M") if n["datum"] else ""
         unter = (f'<div style="margin-top:10px;color:#9a9eab"><b style="color:{ORANGE}">{html.escape(n["von"] or "")}</b> '
