@@ -29,7 +29,7 @@ def main(argv=None):
         i = a.index("--aufnahme")
         aufnahme = (a[i + 1], a[i + 2] if len(a) > i + 2 and not a[i + 2].startswith("--") else "start")
     pfad = ":memory:" if (ist_demo and aufnahme) else str(Path.home() / ".local/share/visual-death-mail" / ("demo.db" if ist_demo else "mail.db"))
-    s = Speicher(pfad, timeout=3)   # die Oberfläche wartet nie lange auf den Abruf im Hintergrund
+    s = Speicher(pfad, timeout=3, autocommit=True)   # die Oberfläche wartet nie lange auf den Abruf im Hintergrund
     if ist_demo and not s.konten():
         demo.fuellen(s)
     if pfad == ":memory:":  # Aufnahme: der KI-Thread öffnet eine eigene Verbindung, nimmt aber nichts aus dem Speicher

@@ -1,6 +1,7 @@
 """Lokaler Speicher: SQLite mit Volltextsuche (FTS5). Alle Mails liegen auf dem Rechner, die Suche braucht kein Netz."""
 import re
 import sqlite3
+import threading
 import time
 from pathlib import Path
 
@@ -32,13 +33,29 @@ def suchausdruck(eingabe: str) -> str:
     return " ".join('"' + w.replace('"', "") + '"*' for w in worte if w.strip(".-"))
 
 
+_eigene = threading.local()   # Verbindungen, die der aktuelle Thread geöffnet hat
+
+
+def schliessen_eigene() -> None:
+    """Rollt alle Verbindungen des aktuellen Threads zurück und schließt sie. Am Ende jedes Hintergrund-Threads aufrufen:
+    Python hält die Verbindung sonst in einem Zwischenspeicher am Leben (mitsamt offener Transaktion und Schreibsperre),
+    bis die Speicherbereinigung sie irgendwann abräumt."""
+    for s in getattr(_eigene, "liste", []):
+        s.schliessen()
+    _eigene.liste = []
+
+
 class Speicher:
-    def __init__(self, pfad="vdmail.db", timeout=30):
+    def __init__(self, pfad="vdmail.db", timeout=30, autocommit=False):
         """`timeout`: wie lange auf eine gesperrte Datenbank gewartet wird. Hintergrund-Threads dürfen lange warten,
-        die Oberfläche nicht (sonst friert sie ein)."""
+        die Oberfläche nicht (sonst friert sie ein). `autocommit`: jede Anweisung gilt sofort (die Oberfläche braucht keine
+        langen Transaktionen und darf nie eine offen lassen)."""
         if pfad != ":memory:":
             Path(pfad).parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(str(pfad), check_same_thread=False, timeout=timeout)
+        self.db = sqlite3.connect(str(pfad), check_same_thread=False, timeout=timeout, **({"isolation_level": None} if autocommit else {}))
+        if not hasattr(_eigene, "liste"):
+            _eigene.liste = []
+        _eigene.liste.append(self)
         self.db.row_factory = sqlite3.Row
         self.db.execute("pragma foreign_keys = on")
         self.db.execute("pragma journal_mode = wal")
@@ -51,6 +68,8 @@ class Speicher:
         for sp in ("gemeinsam", "ki"):  # Schalter pro Konto
             if sp not in spalten:
                 self.db.execute(f"alter table konten add column {sp} integer not null default 1")
+        if "signatur" not in spalten:  # Signatur je Konto (reiner Text)
+            self.db.execute("alter table konten add column signatur text not null default ''")
         if "kalender" not in spalten:
             self.db.execute("alter table konten add column kalender integer not null default 0")
         if "tief" not in {r[1] for r in self.db.execute("pragma table_info(ordner)")}:
@@ -110,6 +129,11 @@ class Speicher:
         self.db.execute(f"update konten set {feld}=? where id=?", (int(wert), konto))
         self.db.commit()
 
+    def signatur_setzen(self, konto: int, text: str) -> None:
+        from .signatur import sauber
+        self.db.execute("update konten set signatur=? where id=?", (sauber(text), konto))
+        self.db.commit()
+
     def tiefste_uid(self, ordner: int) -> int | None:
         r = self.db.execute("select (select tief from ordner where id=?), (select min(uid) from nachrichten where ordner=?)", (ordner, ordner)).fetchone()
         werte = [w for w in r if w is not None]
@@ -117,6 +141,7 @@ class Speicher:
 
     def tief_setzen(self, ordner: int, uid: int):
         self.db.execute("update ordner set tief=? where id=?", (uid, ordner))
+        self.db.commit()   # nie eine Transaktion über Netzwerkzugriffe hinweg offen lassen
 
     # ----- Nachrichten -----
     def hoechste_uid(self, ordner: int) -> int:
@@ -137,6 +162,14 @@ class Speicher:
 
     def fertig(self):
         self.db.commit()
+
+    def schliessen(self) -> None:
+        """Offene Transaktion verwerfen und die Verbindung schließen (mehrfaches Aufrufen ist harmlos)."""
+        try:
+            self.db.rollback()
+            self.db.close()
+        except sqlite3.Error:
+            pass
 
     def nachrichten(self, ordner: int, grenze: int = 500, ab: int = 0):
         return self.db.execute(

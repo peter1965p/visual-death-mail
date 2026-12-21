@@ -16,7 +16,7 @@ from PyQt6.QtWidgets import (QSystemTrayIcon, QApplication, QComboBox, QDialog, 
 
 import json
 
-from . import VERSION, ablage, abruf, aufruf, bilder, einladung, gkalender, google, kalender, kalender_ansicht, karte, ki, mailleser, schluessel, thunderbird, todespost, update_ui
+from . import VERSION, signatur, ablage, abruf, aufruf, bilder, einladung, gkalender, google, kalender, kalender_ansicht, karte, ki, mailleser, schluessel, thunderbird, todespost, update_ui
 
 BLAU, ORANGE, GRUEN = "#5aa0e6", "#f5a623", "#39ff14"  # Grün nur für „NEU“
 ICON = Path(__file__).parent / "assets" / "vdmail.svg"
@@ -81,7 +81,7 @@ class Splash(QWidget):
         p.drawRoundedRect(QRectF(34, 288, 240 * self.anteil, 5), 2.5, 2.5)
 STIL = f"""
 * {{ font-family: "Noto Sans", sans-serif; font-size: 13px; color: #e7e8ec; }}
-QMainWindow, QWidget#grund {{ background: #1a1c22; }}
+QMainWindow, QDialog, QWidget#grund {{ background: #1a1c22; }}
 QWidget#seite {{ background: #1c1e24; border-right: 1px solid #383b47; }}
 QLineEdit, QPlainTextEdit {{ background: #1d1f26; border: 1px solid #383b47; border-radius: 8px; padding: 8px 10px; }}
 QLineEdit:focus, QPlainTextEdit:focus {{ border-color: {BLAU}; }}
@@ -225,6 +225,19 @@ class Zeile(QStyledItemDelegate):
         p.restore()
 
 
+def _aufraeumen(lauf):
+    """Für die `run`-Methode jedes Hintergrund-Threads: die Datenbankverbindungen des Threads werden am Ende garantiert geschlossen."""
+    from .speicher import schliessen_eigene
+
+    def umhuellt(self):
+        try:
+            return lauf(self)
+        finally:
+            schliessen_eigene()
+    umhuellt.__name__ = lauf.__name__
+    return umhuellt
+
+
 class KiThread(QThread):
     fertig = pyqtSignal(str, str)
 
@@ -232,6 +245,7 @@ class KiThread(QThread):
         super().__init__()
         self.pfad, self.anbieter = speicher_pfad, anbieter
 
+    @_aufraeumen
     def run(self):
         from .speicher import Speicher  # eigene Verbindung im Thread
         s = Speicher(self.pfad)
@@ -257,6 +271,7 @@ class AnhangThread(QThread):
         super().__init__()
         self.pfad, self.nid, self.nummer = pfad, nid, nummer
 
+    @_aufraeumen
     def run(self):
         from .speicher import Speicher
         try:
@@ -282,6 +297,7 @@ class VerschiebeThread(QThread):
         super().__init__()
         self.pfad, self.nid, self.art = pfad, nid, art
 
+    @_aufraeumen
     def run(self):
         from .speicher import Speicher
         try:
@@ -327,6 +343,7 @@ class BilderThread(QThread):
         super().__init__()
         self.pfad, self.nid = pfad, nid
 
+    @_aufraeumen
     def run(self):
         from .speicher import Speicher
         try:
@@ -354,6 +371,7 @@ class NachladeThread(QThread):
         super().__init__()
         self.pfad, self.halt = pfad, False
 
+    @_aufraeumen
     def run(self):
         from .speicher import Speicher
         s = Speicher(self.pfad)
@@ -383,6 +401,86 @@ class NachladeThread(QThread):
                         imap.logout()
                 except Exception:  # noqa: BLE001
                     pass
+
+
+class SignaturDialog(QDialog):
+    """Pro Konto eine eigene Signatur. Sie wird bei neuen Mails, Antworten und Weiterleitungen dieses Kontos eingesetzt."""
+    def __init__(self, parent, speicher):
+        super().__init__(parent)
+        self.s = speicher
+        self.setWindowTitle("Signaturen")
+        self.resize(720, 460)
+        self.konten = [dict(k) for k in speicher.konten()]
+        self.aktuell = None
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel("Jedes Konto hat seine eigene Signatur. Sie kommt unter einer Trennlinie („-- “) in neue Mails, Antworten und Weiterleitungen."))
+        mitte = QHBoxLayout()
+        self.liste = QListWidget()
+        self.liste.setFixedWidth(250)
+        for k in self.konten:
+            self.liste.addItem(QListWidgetItem(("✓  " if k["signatur"] else "     ") + k["adresse"]))
+        self.liste.currentRowChanged.connect(self.wechseln)
+        mitte.addWidget(self.liste)
+        rechts = QVBoxLayout()
+        self.titel = QLabel("")
+        rechts.addWidget(self.titel)
+        self.text = QPlainTextEdit()
+        self.text.setPlaceholderText("Mit freundlichen Grüßen …")
+        self.text.textChanged.connect(self.zaehlen)
+        rechts.addWidget(self.text, 1)
+        self.zaehler = QLabel("")
+        rechts.addWidget(self.zaehler)
+        mitte.addLayout(rechts, 1)
+        lay.addLayout(mitte, 1)
+        leiste = QHBoxLayout()
+        self.meldung = QLabel("")
+        leiste.addWidget(self.meldung, 1)
+        self.speichern_knopf = QPushButton("Speichern")
+        self.speichern_knopf.setObjectName("voll")
+        self.speichern_knopf.clicked.connect(self.speichern)
+        fertig = QPushButton("Fertig")
+        fertig.clicked.connect(self.fertig)
+        leiste.addWidget(self.speichern_knopf)
+        leiste.addWidget(fertig)
+        lay.addLayout(leiste)
+        if self.konten:
+            self.liste.setCurrentRow(0)
+        else:
+            self.text.setEnabled(False)
+            self.speichern_knopf.setEnabled(False)
+            self.titel.setText("Noch kein Konto eingerichtet.")
+
+    def wechseln(self, zeile: int):
+        if self.aktuell is not None:
+            self.speichern(still=True)
+        if zeile < 0:
+            return
+        self.aktuell = zeile
+        k = self.konten[zeile]
+        self.titel.setText(f"Signatur für {k['adresse']}")
+        self.text.setPlainText(k["signatur"] or "")
+        self.meldung.setText("")
+
+    def zaehlen(self):
+        n = len(self.text.toPlainText())
+        self.zaehler.setText(f"{n} von {signatur.MAX_LAENGE} Zeichen")
+        self.zaehler.setStyleSheet("color:#f0716a" if n > signatur.MAX_LAENGE else "")
+
+    def speichern(self, _=False, still=False):
+        if self.aktuell is None:
+            return
+        k = self.konten[self.aktuell]
+        neu = signatur.sauber(self.text.toPlainText())
+        if neu != (k["signatur"] or ""):
+            self.s.signatur_setzen(k["id"], neu)
+            k["signatur"] = neu
+            self.liste.item(self.aktuell).setText(("✓  " if neu else "     ") + k["adresse"])
+        if not still:
+            self.meldung.setText("Gespeichert.")
+
+    def fertig(self):
+        self.speichern(still=True)
+        self.accept()
 
 
 class SchalterDialog(QDialog):
@@ -422,6 +520,7 @@ class KalenderThread(QThread):
         super().__init__()
         self.pfad = pfad
 
+    @_aufraeumen
     def run(self):
         from .speicher import Speicher
         s = Speicher(self.pfad)
@@ -479,6 +578,7 @@ class AbrufThread(QThread):
         super().__init__()
         self.pfad, self.ids = pfad, list(konto_ids)
 
+    @_aufraeumen
     def run(self):
         from .speicher import Speicher
         s = Speicher(self.pfad)
@@ -504,6 +604,7 @@ class AbrufThread(QThread):
                                         (self.stand.emit(f"Abruf {a}: {abruf.utf7_dekodieren(o)} {n} von {v}"), self.neues.emit()))
                 self.neues.emit()
         finally:
+            s.fertig()   # nichts offen lassen, bevor wir wieder aufs Netz warten
             try:
                 imap.logout()
             except Exception:  # noqa: BLE001
@@ -809,17 +910,30 @@ def smtp_fuer(k):
 
 
 class NeueMail(QDialog):
-    def __init__(self, parent, an="", betreff="", text="", demo=True, konto=None):
+    def __init__(self, parent, an="", betreff="", text="", demo=True, konto=None, absender=None):
         super().__init__(parent)
         self.konto = konto
         self.setWindowTitle("Neue Mail")
         self.resize(640, 520)
         self.demo = demo
+        # Absender zur Wahl: alle Konten, über die gesendet werden kann; die Signatur folgt dem gewählten Konto
+        self.von = QComboBox()
+        self.absender = [dict(k) for k in (absender or []) if k["smtp_server"]]
+        for k in self.absender:
+            self.von.addItem(k["adresse"])
+        if konto is not None and self.absender:
+            i = next((i for i, k in enumerate(self.absender) if k["id"] == konto["id"]), 0)
+            self.von.setCurrentIndex(i)
+            self.konto = self.absender[i]
+        self.sig_alt = (self.konto["signatur"] if self.konto is not None and "signatur" in self.konto.keys() else "") or ""
         form = QFormLayout()
         self.an, self.betreff = QLineEdit(an), QLineEdit(betreff)
+        if len(self.absender) > 1:
+            form.addRow("Von", self.von)
         form.addRow("An", self.an)
         form.addRow("Betreff", self.betreff)
-        self.text = QPlainTextEdit(text)
+        self.text = QPlainTextEdit(signatur.einsetzen(text, self.sig_alt))
+        self.von.currentIndexChanged.connect(self.absender_gewechselt)
         lay = QVBoxLayout(self)
         lay.addLayout(form)
         lay.addWidget(self.text, 1)
@@ -833,7 +947,24 @@ class NeueMail(QDialog):
         leiste.addWidget(ab)
         leiste.addWidget(senden)
         lay.addLayout(leiste)
+        self.text.moveCursor(self.text.textCursor().MoveOperation.Start)  # geschrieben wird oben, die Signatur steht darunter
         self.text.setFocus()
+
+    def absender_gewechselt(self, i: int):
+        if not (0 <= i < len(self.absender)):
+            return
+        self.konto = self.absender[i]
+        neu = self.konto.get("signatur") or ""
+        text, ersetzt = signatur.tauschen(self.text.toPlainText(), self.sig_alt, neu)
+        if ersetzt:
+            cur = self.text.textCursor().position()
+            self.text.setPlainText(text)
+            c = self.text.textCursor()
+            c.setPosition(min(cur, len(text)))
+            self.text.setTextCursor(c)
+        elif not self.sig_alt.strip() and neu.strip():  # bisher keine Signatur: dort einsetzen, wo der Cursor steht
+            self.text.textCursor().insertText(signatur.block(neu))
+        self.sig_alt = neu
 
     def senden(self):
         if not self.an.text().strip() or "@" not in self.an.text():
@@ -934,7 +1065,9 @@ class Hauptfenster(QMainWindow):
         kal.clicked.connect(lambda _=False: self.kalender_zeigen())
         sch = QPushButton("⚙  Schalter")
         sch.clicked.connect(lambda _=False: self.schalter_zeigen())
-        for paar in ((ab, ko), (kb,), (kal, sch)):
+        sig = QPushButton("✍  Signaturen")
+        sig.clicked.connect(lambda _=False: SignaturDialog(self, self.s).exec())
+        for paar in ((ab, ko), (kb,), (kal, sch), (sig,)):
             bx = QHBoxLayout()
             bx.setContentsMargins(14, 0, 14, 6)
             for b_ in paar:
@@ -1541,7 +1674,7 @@ class Hauptfenster(QMainWindow):
 
     def neue_mail(self, an="", betreff="", text="", konto=None):
         konto = konto or self.konto or next((k for k in self.s.konten() if k["smtp_server"]), None)
-        NeueMail(self, an, betreff, text, demo=self.demo, konto=konto).exec()
+        NeueMail(self, an, betreff, text, demo=self.demo, konto=konto, absender=self.s.konten()).exec()
 
     def markieren(self):
         z = self.aktuelle()
