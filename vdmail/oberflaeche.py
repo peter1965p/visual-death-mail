@@ -670,9 +670,9 @@ class KontenSeite(QWidget):
     """Konten im Einstellungsfenster: je Konto Server, Schalter („In Alle Konten“, „KI darf lesen“), Prüfen, Entfernen; oben „Konto hinzufügen“."""
     geaendert = pyqtSignal()
 
-    def __init__(self, parent, speicher, hinzufuegen):
+    def __init__(self, parent, speicher, hinzufuegen, einst=None):
         super().__init__(parent)
-        self.s, self.hinzufuegen = speicher, hinzufuegen
+        self.s, self.hinzufuegen, self.einst = speicher, hinzufuegen, einst
         self.lay = QVBoxLayout(self)
         self.lay.setContentsMargins(0, 6, 0, 0)
         self.aufbauen()
@@ -691,6 +691,19 @@ class KontenSeite(QWidget):
         kopf.addWidget(neu)
         kopf.addStretch()
         self.lay.addLayout(kopf)
+        sende = [k for k in self.s.konten() if k["smtp_server"]]
+        if self.einst is not None and len(sende) > 1:
+            zeile = QHBoxLayout()
+            zeile.addWidget(QLabel("Neue Mails schreiben von"))
+            self.standard = QComboBox()
+            self.standard.addItem("Automatisch (Konto mit Signatur)", "")
+            for k in sende:
+                self.standard.addItem(k["adresse"], k["adresse"])
+            i = self.standard.findData(str(self.einst.value("standard_absender", "")))
+            self.standard.setCurrentIndex(max(i, 0))
+            self.standard.currentIndexChanged.connect(lambda _i: self.einst.setValue("standard_absender", self.standard.currentData() or ""))
+            zeile.addWidget(self.standard, 1)
+            self.lay.addLayout(zeile)
         for k in self.s.konten():
             karte = QFrame()
             karte.setObjectName("karte")
@@ -2147,8 +2160,17 @@ class Hauptfenster(QMainWindow):
                     self.status("Termin gespeichert")
                     self.kalender_abgleichen()
 
+    def standard_absender(self):
+        """Mit welchem Konto eine neue Mail startet, wenn keins gewählt ist (Alle-Konten-Ansicht): die Wahl aus den Einstellungen,
+        sonst das erste Konto mit Signatur, sonst das erste, das senden kann."""
+        sende = [k for k in self.s.konten() if k["smtp_server"]]
+        wahl = str(self.einst.value("standard_absender", "")).lower()
+        return (next((k for k in sende if wahl and k["adresse"].lower() == wahl), None)
+                or next((k for k in sende if k["signatur_html"] or k["signatur"]), None)
+                or (sende[0] if sende else None))
+
     def neue_mail(self, an="", betreff="", text="", konto=None, cc="", antwort_auf="", references=""):
-        konto = konto or self.konto or next((k for k in self.s.konten() if k["smtp_server"]), None)
+        konto = konto or self.konto or self.standard_absender()
         NeueMail(self, an, betreff, text, demo=self.demo, konto=konto, absender=self.s.konten(), cc=cc, adressen=self.s.adressen(),
                  antwort_auf=antwort_auf, references=references).exec()
 
@@ -2269,7 +2291,7 @@ class Hauptfenster(QMainWindow):
             self.auto.setInterval(d["abruf_minuten"] * 60_000)
 
     def einstellungen_zeigen(self, start=None):
-        konten = KontenSeite(None, self.s, self.konto_hinzufuegen)
+        konten = KontenSeite(None, self.s, self.konto_hinzufuegen, self.einst)
         konten.geaendert.connect(self.konten_geaendert)
         sig = SignaturDialog(None, self.s, eingebettet=True)
         d = einstellungen_ansicht.EinstellungenDialog(self, self.einst, self.aussehen_anwenden, [("Konten", konten), ("Signaturen", sig)], start)

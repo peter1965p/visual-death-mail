@@ -3,6 +3,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -178,3 +179,46 @@ class Doppelordner(unittest.TestCase):
         f.close()
         self.assertEqual(n.count("Papierkorb"), 3)
         self.assertEqual(n.count("Entwürfe"), 3)
+
+
+class Standardabsender(unittest.TestCase):
+    """In „Alle Konten“ startete eine neue Mail mit dem ersten Konto nach Namen, auch wenn nur ein anderes eine Signatur hat."""
+    def setUp(self):
+        QSettings("visual-death", "mail").clear()
+        self.pfad = os.path.join(tempfile.mkdtemp(), "m.db")
+        self.s = Speicher(self.pfad)
+        self.a = self.s.konto_einrichten("Peter", "a@gmail.com", "a@gmail.com", "imap.x", "smtp.x")
+        self.b = self.s.konto_einrichten("Peter Paeffgen", "b@firma.de", "b@firma.de", "imap.y", "smtp.y")
+        self.f = oberflaeche.Hauptfenster(self.s, self.pfad, demo=False)
+        self.f.auto.stop()
+
+    def tearDown(self):
+        self.f.close()
+
+    def test_ohne_wahl_gewinnt_das_konto_mit_signatur(self):
+        self.assertEqual(self.f.standard_absender()["adresse"], "a@gmail.com")      # keine Signatur irgendwo: das erste
+        self.s.signatur_html_setzen(self.b, "<b>Peter</b>")
+        self.assertEqual(self.f.standard_absender()["adresse"], "b@firma.de")
+
+    def test_wahl_aus_den_einstellungen_gewinnt(self):
+        self.s.signatur_html_setzen(self.b, "<b>Peter</b>")
+        self.f.einst.setValue("standard_absender", "A@Gmail.com")
+        self.assertEqual(self.f.standard_absender()["adresse"], "a@gmail.com")
+        self.f.einst.setValue("standard_absender", "gibt@es.nicht")
+        self.assertEqual(self.f.standard_absender()["adresse"], "b@firma.de")         # unbekannte Wahl fällt zurück
+
+    def test_neue_mail_nimmt_signatur_des_standardkontos(self):
+        self.s.signatur_html_setzen(self.b, "<b>Peter</b>")
+        self.f.alle = True
+        self.f.konto = None
+        gesehen = {}
+        with mock.patch.object(oberflaeche.NeueMail, "exec", lambda d: gesehen.update(konto=d.konto["adresse"], sig=d.sig_html)):
+            self.f.neue_mail()
+        self.assertEqual(gesehen["konto"], "b@firma.de")
+        self.assertIn("Peter", gesehen["sig"])
+
+    def test_auswahl_in_den_einstellungen(self):
+        seite = oberflaeche.KontenSeite(None, self.s, lambda: None, self.f.einst)
+        i = seite.standard.findData("b@firma.de")
+        seite.standard.setCurrentIndex(i)
+        self.assertEqual(str(self.f.einst.value("standard_absender")), "b@firma.de")
