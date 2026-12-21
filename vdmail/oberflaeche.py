@@ -502,6 +502,28 @@ class SignaturDialog(QDialog):
         self.accept()
 
 
+class KalenderThread(QThread):
+    """Gleicht die Google-Kalender aller verbundenen Konten ab."""
+    fertig = pyqtSignal(str)
+
+    def __init__(self, pfad):
+        super().__init__()
+        self.pfad = pfad
+
+    @_aufraeumen
+    def run(self):
+        from .speicher import Speicher
+        s = Speicher(self.pfad)
+        texte = []
+        for k in s.db.execute("select * from konten where kalender=1").fetchall():
+            try:
+                z = gkalender.abgleichen(s.db, k["id"], gkalender.anfrage_mit(google.zugriff(k["adresse"], schluessel.holen)))
+                texte.append(f"Kalender abgeglichen: {z['neu']} neu, {z['geaendert']} geändert, {z['weg']} entfernt, {z['hoch']} zu Google")
+            except Exception as e:  # noqa: BLE001
+                texte.append(str(e)[:200])
+        self.fertig.emit(" · ".join(texte) or "Noch kein Google-Kalender verbunden.")
+
+
 class KontenSeite(QWidget):
     """Konten im Einstellungsfenster: je Konto Server, Schalter („In Alle Konten“, „KI darf lesen“), Prüfen, Entfernen; oben „Konto hinzufügen“."""
     geaendert = pyqtSignal()

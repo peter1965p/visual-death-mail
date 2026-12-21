@@ -112,3 +112,12 @@ class Fenster(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Zusammenhalt(unittest.TestCase):
+    def test_klassen_und_methoden_sind_da(self):
+        """Beim Umbau war einmal die Kalender-Abgleich-Klasse verloren gegangen; das Programm meldete es erst im Log."""
+        self.assertTrue(hasattr(oberflaeche, "KalenderThread"))
+        for name in ("kalender_verbinden", "pruefen", "entfernen", "aufbauen"):
+            self.assertTrue(hasattr(oberflaeche.KontenSeite, name), name)
+        self.assertFalse(hasattr(oberflaeche.KalenderThread, "pruefen"))
