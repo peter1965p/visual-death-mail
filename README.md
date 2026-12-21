@@ -5,7 +5,15 @@ die Volltextsuche (FTS5) braucht kein Netz und antwortet in Millisekunden.
 
 ![Posteingang mit Leser](docs/mail.png)
 
-## Was es heute kann (Version 0.14)
+## Was es heute kann (Version 0.15)
+
+- **HTML-Signaturen für jedes Konto:** mit Logo, Farben, Tabellen und Links. In den Einstellungen unter Signaturen gibt es neben „Einfacher Text“
+  den Reiter „HTML“ mit Vorschau; „Aus Thunderbird übernehmen“ (je Konto) und „Alle aus Thunderbird holen“ übernehmen die vorhandenen,
+  „Bild einfügen“ bettet ein Logo ein. Beim Verfassen steht die Signatur des gewählten Kontos als Vorschau unter dem Text; gesendet wird eine
+  Mail mit Text- und HTML-Fassung, das Logo hängt als eingebettetes Bild dran. Bei Antworten steht die Signatur unter deinem Text und über dem Zitat.
+  Der HTML-Quelltext wird beim Speichern bereinigt (keine Skripte, Formulare, fremden Adressen).
+
+## Davor (Version 0.14)
 
 - **Schmale Leiste am linken Rand** wie bei Thunderbird: Mail, Abrufen, KI-Tagesübersicht, Kalender, Adressbuch und unten Einstellungen. Nur Symbole;
   fährt man mit der Maus drüber, klappt sie mit Namen über den Inhalt auf (schiebt nichts weg) und danach wieder zu.

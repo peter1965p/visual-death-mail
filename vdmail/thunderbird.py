@@ -69,6 +69,33 @@ def prefs_lesen(pfad: Path) -> dict:
     return p
 
 
+def signaturen_lesen(p: dict) -> dict[str, dict]:
+    """Signaturen aller Absender-Identitäten: {adresse (klein): {"name", "html"?, "text"?}}. Aus prefs.js (htmlSigText); Signaturen aus Dateien bleiben außen vor."""
+    aus = {}
+    for schluessel, wert in p.items():
+        m = re.fullmatch(r"mail\.identity\.(id\d+)\.htmlSigText", schluessel)
+        if not m or not str(wert).strip():
+            continue
+        i = f"mail.identity.{m.group(1)}."
+        adresse = str(p.get(i + "useremail", "")).strip().lower()
+        if not adresse:
+            continue
+        art = "html" if p.get(i + "htmlSigFormat") else "text"
+        aus[adresse] = {"name": str(p.get(i + "fullName", "")) or adresse, art: str(wert)}
+    return aus
+
+
+def signaturen_aller_profile(home: Path | None = None) -> dict[str, dict]:
+    """Signaturen aus allen Thunderbird-Profilen (das Standardprofil gewinnt bei gleicher Adresse)."""
+    ergebnis: dict[str, dict] = {}
+    for profil in reversed(profile(home)):
+        try:
+            ergebnis.update(signaturen_lesen(prefs_lesen(profil / "prefs.js")))
+        except OSError:
+            continue
+    return ergebnis
+
+
 def _sicherung(art: int) -> str:
     return {0: "keine", 1: "starttls", 2: "ssl", 3: "ssl"}.get(art, "keine")
 

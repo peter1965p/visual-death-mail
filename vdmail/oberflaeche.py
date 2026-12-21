@@ -418,38 +418,74 @@ class NachladeThread(QThread):
 
 
 class SignaturDialog(QDialog):
-    """Pro Konto eine eigene Signatur. Sie wird bei neuen Mails, Antworten und Weiterleitungen dieses Kontos eingesetzt."""
+    """Pro Konto eine eigene Signatur: einfacher Text oder HTML (Tabellen, Farben, Links, Logo). Steht HTML drin, geht die Mail als HTML mit
+    Textfassung raus. Aus Thunderbird lässt sich die Signatur je Konto oder für alle Konten auf einmal übernehmen."""
     def __init__(self, parent, speicher, eingebettet=False):
         super().__init__(parent)
+        from PyQt6.QtWidgets import QTabWidget
         self.s = speicher
         self.setWindowTitle("Signaturen")
-        self.resize(720, 460)
+        self.resize(900, 620)
         if eingebettet:                      # als Seite im Einstellungsfenster, nicht als eigenes Fenster
             self.setWindowFlags(Qt.WindowType.Widget)
         self.konten = [dict(k) for k in speicher.konten()]
         self.aktuell = None
         lay = QVBoxLayout(self)
-        lay.addWidget(QLabel("Jedes Konto hat seine eigene Signatur. Sie kommt unter einer Trennlinie („-- “) in neue Mails, Antworten und Weiterleitungen."))
+        lay.addWidget(QLabel("Jedes Konto hat seine eigene Signatur, als einfacher Text oder als HTML mit Logo, Farben und Links."))
         mitte = QHBoxLayout()
+        links = QVBoxLayout()
         self.liste = QListWidget()
         self.liste.setFixedWidth(250)
         for k in self.konten:
-            self.liste.addItem(QListWidgetItem(("✓  " if k["signatur"] else "     ") + k["adresse"]))
+            self.liste.addItem(QListWidgetItem(self._marke(k) + k["adresse"]))
         self.liste.currentRowChanged.connect(self.wechseln)
-        mitte.addWidget(self.liste)
+        links.addWidget(self.liste, 1)
+        alle = QPushButton("Alle aus Thunderbird holen")
+        alle.setToolTip("Übernimmt die Signaturen aller Konten, die in Thunderbird eine haben")
+        alle.clicked.connect(self.alle_aus_thunderbird)
+        links.addWidget(alle)
+        mitte.addLayout(links)
         rechts = QVBoxLayout()
         self.titel = QLabel("")
         rechts.addWidget(self.titel)
+        self.reiter = QTabWidget()
+        # Reiter 1: einfacher Text
+        r1 = QWidget()
+        l1 = QVBoxLayout(r1)
         self.text = QPlainTextEdit()
         self.text.setPlaceholderText("Mit freundlichen Grüßen …")
         self.text.textChanged.connect(self.zaehlen)
-        rechts.addWidget(self.text, 1)
+        l1.addWidget(self.text, 1)
         self.zaehler = QLabel("")
-        rechts.addWidget(self.zaehler)
+        l1.addWidget(self.zaehler)
+        self.reiter.addTab(r1, "Einfacher Text")
+        # Reiter 2: HTML mit Vorschau
+        r2 = QWidget()
+        l2 = QVBoxLayout(r2)
+        werkzeug = QHBoxLayout()
+        for text_, fn in (("Aus Thunderbird übernehmen", self.aus_thunderbird), ("🖼  Bild einfügen …", self.bild_einfuegen), ("Leeren", self.html_leeren)):
+            b = QPushButton(text_)
+            b.clicked.connect(lambda _=False, f=fn: f())
+            werkzeug.addWidget(b)
+        werkzeug.addStretch()
+        l2.addLayout(werkzeug)
+        self.quelle = QPlainTextEdit()
+        self.quelle.setPlaceholderText("HTML der Signatur – hier einfügen oder aus Thunderbird übernehmen")
+        self.quelle.setFont(QFont("monospace", 10))
+        self.quelle.setMaximumHeight(170)
+        self.quelle.textChanged.connect(self.vorschau_aktualisieren)
+        l2.addWidget(self.quelle)
+        self.vorschau = QTextBrowser()
+        self.vorschau.setOpenLinks(False)
+        self.vorschau.setObjectName("sigvorschau")
+        l2.addWidget(self.vorschau, 1)
+        self.reiter.addTab(r2, "HTML (Logo, Farben, Links)")
+        rechts.addWidget(self.reiter, 1)
         mitte.addLayout(rechts, 1)
         lay.addLayout(mitte, 1)
         leiste = QHBoxLayout()
         self.meldung = QLabel("")
+        self.meldung.setWordWrap(True)
         leiste.addWidget(self.meldung, 1)
         self.speichern_knopf = QPushButton("Speichern")
         self.speichern_knopf.setObjectName("voll")
@@ -466,8 +502,13 @@ class SignaturDialog(QDialog):
             self.liste.setCurrentRow(0)
         else:
             self.text.setEnabled(False)
+            self.quelle.setEnabled(False)
             self.speichern_knopf.setEnabled(False)
             self.titel.setText("Noch kein Konto eingerichtet.")
+
+    @staticmethod
+    def _marke(k) -> str:
+        return "✓  " if (k.get("signatur_html") or k.get("signatur")) else "     "
 
     def wechseln(self, zeile: int):
         if self.aktuell is not None:
@@ -478,12 +519,24 @@ class SignaturDialog(QDialog):
         k = self.konten[zeile]
         self.titel.setText(f"Signatur für {k['adresse']}")
         self.text.setPlainText(k["signatur"] or "")
+        self.quelle.setPlainText(k.get("signatur_html") or "")
+        self.reiter.setCurrentIndex(1 if k.get("signatur_html") else 0)
         self.meldung.setText("")
 
     def zaehlen(self):
         n = len(self.text.toPlainText())
         self.zaehler.setText(f"{n} von {signatur.MAX_LAENGE} Zeichen")
         self.zaehler.setStyleSheet("color:#f0716a" if n > signatur.MAX_LAENGE else "")
+
+    def vorschau_aktualisieren(self):
+        sauber = signatur.html_sauber(self.quelle.toPlainText())
+        html_, res = signatur.vorschau(sauber)
+        self.vorschau.document().clear()
+        for name, roh in res.items():
+            img = QImage()
+            if img.loadFromData(roh):
+                self.vorschau.document().addResource(QTextDocument.ResourceType.ImageResource, QUrl(name), img)
+        self.vorschau.setHtml(f'<body style="background:#ffffff;color:#202124">{html_}</body>' if sauber else "")
 
     def speichern(self, _=False, still=False):
         if self.aktuell is None:
@@ -493,9 +546,98 @@ class SignaturDialog(QDialog):
         if neu != (k["signatur"] or ""):
             self.s.signatur_setzen(k["id"], neu)
             k["signatur"] = neu
-            self.liste.item(self.aktuell).setText(("✓  " if neu else "     ") + k["adresse"])
+        roh = self.quelle.toPlainText()
+        if signatur.html_sauber(roh) != (k.get("signatur_html") or ""):
+            k["signatur_html"] = self.s.signatur_html_setzen(k["id"], roh)
+            if not still and roh.strip() and not k["signatur_html"]:
+                self.meldung.setText("Das HTML war leer oder unbrauchbar und wurde nicht gespeichert.")
+                return
+        self.liste.item(self.aktuell).setText(self._marke(k) + k["adresse"])
         if not still:
-            self.meldung.setText("Gespeichert.")
+            self.meldung.setText("Gespeichert." + (" Die HTML-Signatur gilt, solange sie ausgefüllt ist." if k.get("signatur_html") else ""))
+
+    # ----- HTML: Thunderbird, Bild, leeren -----
+    def _thunderbird(self) -> dict:
+        return thunderbird.signaturen_aller_profile()
+
+    def aus_thunderbird(self):
+        if self.aktuell is None:
+            return
+        k = self.konten[self.aktuell]
+        gefunden = self._thunderbird()
+        if not gefunden:
+            return self.meldung.setText("In Thunderbird wurde keine Signatur gefunden.")
+        sig = gefunden.get(k["adresse"].lower())
+        if sig is None:
+            from PyQt6.QtWidgets import QInputDialog
+            namen = [f"{a}  ({v['name']})" for a, v in gefunden.items()]
+            wahl, ok = QInputDialog.getItem(self, "Signatur wählen", f"Für {k['adresse']} gibt es in Thunderbird keine eigene.\nWelche übernehmen?", namen, 0, False)
+            if not ok:
+                return
+            sig = gefunden[wahl.split("  (")[0]]
+        self._setzen(sig)
+        self.meldung.setText("Aus Thunderbird übernommen. Mit „Speichern“ bestätigen.")
+
+    def _setzen(self, sig: dict):
+        if "html" in sig:
+            self.quelle.setPlainText(sig["html"])
+            self.reiter.setCurrentIndex(1)
+        else:
+            self.text.setPlainText(signatur.sauber(sig.get("text", "")))
+            self.reiter.setCurrentIndex(0)
+
+    def alle_aus_thunderbird(self):
+        gefunden = self._thunderbird()
+        passend = [k for k in self.konten if k["adresse"].lower() in gefunden]
+        if not passend:
+            return self.meldung.setText("In Thunderbird gibt es für diese Konten keine Signatur.")
+        belegt = [k["adresse"] for k in passend if k["signatur"] or k.get("signatur_html")]
+        if belegt and QMessageBox.question(
+                self, "Signaturen überschreiben?", "Diese Konten haben schon eine Signatur, sie würde ersetzt:\n\n" + "\n".join(belegt),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        aktuell = self.aktuell
+        self.aktuell = None           # sonst würde das Umschalten die Eingabefelder zurückschreiben
+        for k in passend:
+            sig = gefunden[k["adresse"].lower()]
+            if "html" in sig:
+                k["signatur_html"] = self.s.signatur_html_setzen(k["id"], sig["html"])
+            else:
+                k["signatur"] = signatur.sauber(sig.get("text", ""))
+                self.s.signatur_setzen(k["id"], k["signatur"])
+        for i, k in enumerate(self.konten):
+            self.liste.item(i).setText(self._marke(k) + k["adresse"])
+        self.liste.setCurrentRow(-1)
+        self.liste.setCurrentRow(aktuell if aktuell is not None else 0)
+        self.meldung.setText(f"{len(passend)} Signaturen aus Thunderbird übernommen.")
+
+    def bild_einfuegen(self):
+        pfad, _ = QFileDialog.getOpenFileName(self, "Bild für die Signatur", str(Path.home()), "Bilder (*.png *.jpg *.jpeg *.gif)")
+        if not pfad:
+            return
+        from PyQt6.QtCore import QBuffer, QByteArray, QIODevice
+        import base64 as b64
+        img = QImage(pfad)
+        if img.isNull():
+            return self.meldung.setText("Das Bild konnte nicht gelesen werden.")
+        breite = min(img.width(), 300)
+        while True:       # so lange verkleinern, bis es in die Grenze passt
+            klein = img.scaledToWidth(breite, Qt.TransformationMode.SmoothTransformation) if img.width() > breite else img
+            daten, art = QByteArray(), ("png" if klein.hasAlphaChannel() else "jpeg")
+            puffer = QBuffer(daten)
+            puffer.open(QIODevice.OpenModeFlag.WriteOnly)
+            klein.save(puffer, art.upper(), 85)
+            if len(daten) <= signatur.MAX_BILD_BYTES or breite <= 60:
+                break
+            breite = int(breite * 0.8)
+        if len(daten) > signatur.MAX_BILD_BYTES:
+            return self.meldung.setText("Das Bild ist zu groß für eine Signatur.")
+        tag = f'<img src="data:image/{art};base64,{b64.b64encode(bytes(daten)).decode()}" width="{klein.width()}" alt="Logo">'
+        self.quelle.textCursor().insertText(tag)
+        self.meldung.setText(f"Bild eingefügt ({klein.width()} px breit, {len(daten) // 1024} KB).")
+
+    def html_leeren(self):
+        self.quelle.clear()
 
     def fertig(self):
         self.speichern(still=True)
@@ -1118,7 +1260,9 @@ class NeueMail(QDialog):
             i = next((i for i, k in enumerate(self.absender) if k["id"] == konto["id"]), 0)
             self.von.setCurrentIndex(i)
             self.konto = self.absender[i]
-        self.sig_alt = (self.konto["signatur"] if self.konto is not None and "signatur" in self.konto.keys() else "") or ""
+        # Hat das Konto eine HTML-Signatur (Logo, Farben, Links), steht sie unter dem Text als Vorschau und geht als HTML mit; sonst gilt die Textsignatur
+        self.sig_html = self._sig_html(self.konto)
+        self.sig_alt = "" if self.sig_html else ((self.konto["signatur"] if self.konto is not None and "signatur" in self.konto.keys() else "") or "")
         form = QFormLayout()
         self.an, self.betreff = AdressEingabe(an, adressen), QLineEdit(betreff)
         self.cc, self.bcc = AdressEingabe(cc, adressen), AdressEingabe("", adressen)
@@ -1143,6 +1287,12 @@ class NeueMail(QDialog):
         lay = QVBoxLayout(self)
         lay.addLayout(form)
         lay.addWidget(self.text, 1)
+        self.sig_vorschau = QTextBrowser()
+        self.sig_vorschau.setMaximumHeight(190)
+        self.sig_vorschau.setOpenLinks(False)
+        self.sig_vorschau.setObjectName("sigvorschau")
+        lay.addWidget(self.sig_vorschau)
+        self.sig_zeigen()
         self.liste = QListWidget()
         self.liste.setMaximumHeight(84)
         self.liste.setVisible(False)
@@ -1210,11 +1360,31 @@ class NeueMail(QDialog):
     def dropEvent(self, e):
         self.anhaenge_dazu([u.toLocalFile() for u in e.mimeData().urls()])
 
+    @staticmethod
+    def _sig_html(konto) -> str:
+        return (konto["signatur_html"] if konto is not None and "signatur_html" in konto.keys() else "") or ""
+
+    def sig_zeigen(self):
+        """Die HTML-Signatur des gewählten Kontos unter dem Text (nur ansehen; bearbeitet wird sie in den Einstellungen)."""
+        self.sig_vorschau.setVisible(bool(self.sig_html))
+        if not self.sig_html:
+            return
+        html_, res = signatur.vorschau(self.sig_html)
+        self.sig_vorschau.document().clear()
+        for name, roh in res.items():
+            img = QImage()
+            if img.loadFromData(roh):
+                self.sig_vorschau.document().addResource(QTextDocument.ResourceType.ImageResource, QUrl(name), img)
+        self.sig_vorschau.setHtml(f'<body style="background:#ffffff;color:#202124">{html_}</body>')
+        self.sig_vorschau.setToolTip("Signatur dieses Kontos. Sie steht in der gesendeten Mail unter deinem Text. Ändern: Einstellungen → Signaturen")
+
     def absender_gewechselt(self, i: int):
         if not (0 <= i < len(self.absender)):
             return
         self.konto = self.absender[i]
-        neu = self.konto.get("signatur") or ""
+        self.sig_html = self._sig_html(self.konto)
+        self.sig_zeigen()
+        neu = "" if self.sig_html else (self.konto.get("signatur") or "")
         text, ersetzt = signatur.tauschen(self.text.toPlainText(), self.sig_alt, neu)
         if ersetzt:
             cur = self.text.textCursor().position()
@@ -1260,7 +1430,7 @@ class NeueMail(QDialog):
         try:
             msg = abruf.nachricht_bauen(k["adresse"], self.an.text().strip().rstrip(","), self.betreff.text().strip(), self.text.toPlainText(),
                                         self.antwort_auf or None, self.cc.text().strip().rstrip(","), self.bcc.text().strip().rstrip(","),
-                                        self.anhaenge, self.references)
+                                        self.anhaenge, self.references, self.sig_html)
             smtp = smtp_fuer(k)
             try:
                 abruf.senden(smtp, msg)

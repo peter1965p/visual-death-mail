@@ -71,6 +71,8 @@ class Speicher:
                 self.db.execute(f"alter table konten add column {sp} integer not null default 1")
         if "signatur" not in spalten:  # Signatur je Konto (reiner Text)
             self.db.execute("alter table konten add column signatur text not null default ''")
+        if "signatur_html" not in spalten:  # Signatur mit Logo, Farben und Links (bereinigtes HTML)
+            self.db.execute("alter table konten add column signatur_html text not null default ''")
         if "kalender" not in spalten:
             self.db.execute("alter table konten add column kalender integer not null default 0")
         if "tief" not in {r[1] for r in self.db.execute("pragma table_info(ordner)")}:
@@ -150,6 +152,14 @@ class Speicher:
             raise ValueError(feld)
         self.db.execute(f"update konten set {feld}=? where id=?", (int(wert), konto))
         self.db.commit()
+
+    def signatur_html_setzen(self, konto: int, html: str) -> str:
+        """Speichert die HTML-Signatur (bereinigt) und gibt zurück, was wirklich gespeichert wurde."""
+        from .signatur import html_sauber
+        sauber = html_sauber(html)
+        self.db.execute("update konten set signatur_html=? where id=?", (sauber, konto))
+        self.db.commit()
+        return sauber
 
     def signatur_setzen(self, konto: int, text: str) -> None:
         from .signatur import sauber

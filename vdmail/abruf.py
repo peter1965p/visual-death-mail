@@ -190,7 +190,7 @@ MAX_ANHANG = 25 * 1024 * 1024   # was die meisten Anbieter noch annehmen
 
 
 def nachricht_bauen(von: str, an: str, betreff: str, text: str, in_antwort_auf: str | None = None,
-                    cc: str = "", bcc: str = "", anhaenge=(), references: str = "") -> EmailMessage:
+                    cc: str = "", bcc: str = "", anhaenge=(), references: str = "", signatur_html: str = "") -> EmailMessage:
     """Baut die Mail. `anhaenge`: Dateipfade. Bcc steht nicht in der gesendeten Mail (send_message nimmt es heraus und liefert trotzdem aus)."""
     if any(z in f"{an}{betreff}{von}{cc}{bcc}{in_antwort_auf or ''}{references}" for z in "\r\n"):
         raise ValueError("Zeilenumbruch in Kopfzeile (Einschleusung) abgelehnt.")
@@ -204,7 +204,16 @@ def nachricht_bauen(von: str, an: str, betreff: str, text: str, in_antwort_auf: 
     if in_antwort_auf:
         m["In-Reply-To"] = in_antwort_auf
         m["References"] = (references + " " + in_antwort_auf).strip()
-    m.set_content(text)
+    if signatur_html.strip():
+        # Text und HTML nebeneinander; das Logo der Signatur hängt als eingebettetes Bild am HTML-Teil
+        from . import signatur as sig
+        html, bilder = sig.bilder_einbetten(signatur_html)
+        m.set_content(text.rstrip() + f"\n\n{sig.TRENNER}\n" + sig.als_text(signatur_html))
+        m.add_alternative(sig.nachricht_html(text, html), subtype="html")
+        for cid, roh, art in bilder:
+            m.get_payload()[1].add_related(roh, "image", art, cid=f"<{cid}>", disposition="inline")
+    else:
+        m.set_content(text)
     gesamt = 0
     for pfad in anhaenge:
         p = Path(pfad)

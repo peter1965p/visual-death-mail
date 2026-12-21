@@ -24,7 +24,7 @@ LEER = {"br", "img", "hr", "input", "meta", "link", "area", "col", "base", "wbr"
 MAX_BILD = 4_000_000
 
 
-def stil_filtern(stil: str) -> tuple[str, bool]:
+def stil_filtern(stil: str, erlaubt=None) -> tuple[str, bool]:
     """Behält nur harmlose Anweisungen; zweiter Wert: das Element ist unsichtbar (Vorschautext, Platzhalter)."""
     keep, versteckt = [], False
     for teil in (stil or "").split(";"):
@@ -37,7 +37,7 @@ def stil_filtern(stil: str) -> tuple[str, bool]:
             versteckt = True
         if (k == "font-size" and vl in ("0", "0px")) or (k == "opacity" and vl == "0"):
             versteckt = True
-        if k in STIL_ERLAUBT and "url(" not in vl and "expression" not in vl and "javascript" not in vl:
+        if k in (erlaubt or STIL_ERLAUBT) and "url(" not in vl and "expression" not in vl and "javascript" not in vl:
             keep.append(f"{k}:{v}")
     return ";".join(keep), versteckt
 MAX_BILDER = 40
