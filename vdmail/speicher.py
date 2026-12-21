@@ -33,10 +33,12 @@ def suchausdruck(eingabe: str) -> str:
 
 
 class Speicher:
-    def __init__(self, pfad="vdmail.db"):
+    def __init__(self, pfad="vdmail.db", timeout=30):
+        """`timeout`: wie lange auf eine gesperrte Datenbank gewartet wird. Hintergrund-Threads dürfen lange warten,
+        die Oberfläche nicht (sonst friert sie ein)."""
         if pfad != ":memory:":
             Path(pfad).parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(str(pfad), check_same_thread=False, timeout=30)
+        self.db = sqlite3.connect(str(pfad), check_same_thread=False, timeout=timeout)
         self.db.row_factory = sqlite3.Row
         self.db.execute("pragma foreign_keys = on")
         self.db.execute("pragma journal_mode = wal")
@@ -154,13 +156,25 @@ class Speicher:
             self.db.execute("delete from vertraut where adresse=?", (adresse.lower(),))
         self.db.commit()
 
-    def lesen_setzen(self, nid: int, gelesen: bool = True):
-        self.db.execute("update nachrichten set gelesen=? where id=?", (int(gelesen), nid))
-        self.db.commit()
+    def _schreiben_ohne_absturz(self, sql: str, args: tuple) -> bool:
+        """Kleine Schreibzugriffe der Oberfläche (gelesen, Stern): ist die Datenbank gerade vom Abruf gesperrt, geht die Mail
+        trotzdem auf – die Markierung wird dann übersprungen, statt das Programm abstürzen zu lassen."""
+        try:
+            self.db.execute(sql, args)
+            self.db.commit()
+            return True
+        except sqlite3.OperationalError:
+            try:
+                self.db.rollback()
+            except sqlite3.Error:
+                pass
+            return False
 
-    def markieren(self, nid: int, wert: bool):
-        self.db.execute("update nachrichten set markiert=? where id=?", (int(wert), nid))
-        self.db.commit()
+    def lesen_setzen(self, nid: int, gelesen: bool = True) -> bool:
+        return self._schreiben_ohne_absturz("update nachrichten set gelesen=? where id=?", (int(gelesen), nid))
+
+    def markieren(self, nid: int, wert: bool) -> bool:
+        return self._schreiben_ohne_absturz("update nachrichten set markiert=? where id=?", (int(wert), nid))
 
     ALLE = {"inbox": ("o.name = 'INBOX'", "Posteingang"), "ungelesen": ("n.gelesen = 0", "Ungelesen"),
             "markiert": ("n.markiert = 1", "Markiert"),

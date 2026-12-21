@@ -75,6 +75,7 @@ def neue_holen(imap, speicher, konto: int, ordner_name: str, ordner: int, grenze
         typ, teile = imap.uid("FETCH", ",".join(map(str, gruppe)), "(UID FLAGS BODY.PEEK[])")
         if typ != "OK":
             continue
+        gelesen = []   # erst alles lesen (das dauert), dann in einem Rutsch schreiben: die Datenbank ist nur kurz gesperrt
         for teil in teile or []:
             if not isinstance(teil, tuple):
                 continue
@@ -82,7 +83,9 @@ def neue_holen(imap, speicher, konto: int, ordner_name: str, ordner: int, grenze
             m = re.search(rb"UID (\d+)", kopf)
             if not m or len(roh) > MAX_MAILGROESSE:
                 continue
-            if speicher.speichern(konto, ordner, int(m.group(1)), mailleser.lesen(roh), b"\\Seen" in kopf):
+            gelesen.append((int(m.group(1)), mailleser.lesen(roh), b"\\Seen" in kopf))
+        for uid, mail, gesehen in gelesen:
+            if speicher.speichern(konto, ordner, uid, mail, gesehen):
                 neu += 1
         speicher.fertig()
         fortschritt(min(start + charge, len(uids)), len(uids))
@@ -150,13 +153,16 @@ def alte_holen(imap, speicher, konto: int, ordner_name: str, ordner: int, stueck
         typ, teile = imap.uid("FETCH", ",".join(map(str, gruppe)), "(UID FLAGS BODY.PEEK[])")
         if typ != "OK":
             raise RuntimeError("Server hat das Nachladen abgelehnt.")
+        gelesen = []   # erst lesen, dann kurz schreiben (siehe neue_holen)
         for teil in teile or []:
             if not isinstance(teil, tuple):
                 continue
             kopf, roh = teil
             m = re.search(rb"UID (\d+)", kopf)
             if m and len(roh) <= MAX_MAILGROESSE:
-                speicher.speichern(konto, ordner, int(m.group(1)), mailleser.lesen(roh), b"\\Seen" in kopf)
+                gelesen.append((int(m.group(1)), mailleser.lesen(roh), b"\\Seen" in kopf))
+        for uid, mail, gesehen in gelesen:
+            speicher.speichern(konto, ordner, uid, mail, gesehen)
         speicher.tief_setzen(ordner, gruppe[0])  # auch übersprungene zählen als geprüft, sonst Endlosschleife
         speicher.fertig()
     return len(uids) - len(gruppe_alle)

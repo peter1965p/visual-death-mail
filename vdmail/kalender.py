@@ -145,7 +145,7 @@ def ics_lesen(text: str) -> list[dict]:
         elif t is not None and not tief and ":" in z:
             name, _, wert = z.partition(":")
             schluessel, _, par = name.partition(";")
-            klar = wert.replace("\\n", "\n").replace("\\,", ",").replace("\;", ";").replace("\\\\", "\\")
+            klar = wert.replace("\\n", "\n").replace("\\,", ",").replace("\\;", ";").replace("\\\\", "\\")
             try:
                 if schluessel == "DTSTART":
                     t["beginn"], t["ganztag"] = _ics_zeit(wert, par)
