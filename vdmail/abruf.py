@@ -112,7 +112,8 @@ def verschieben(imap, quelle: str, uid: int, ziel: str):
     typ, _ = imap.select(f'"{quelle}"')
     if typ != "OK":
         raise RuntimeError("Ordner nicht lesbar.")
-    kann_move = b"MOVE" in b" ".join(imap.capabilities)
+    # imaplib liefert die Fähigkeiten als Text (str), andere Clients/Ersatzobjekte als Bytes: beides verstehen
+    kann_move = "MOVE" in " ".join(c.decode("ascii", "replace") if isinstance(c, bytes) else str(c) for c in imap.capabilities).upper().split()
     if kann_move:
         typ, antwort = imap.uid("MOVE", str(uid), f'"{ziel}"')
         if typ != "OK":

@@ -812,8 +812,10 @@ class TestAufruf(unittest.TestCase):
 
 class AufzeichnenderImap:
     """Zeichnet auf, was an den Server geht."""
-    def __init__(self, move=True):
-        self.capabilities = (b"IMAP4REV1", b"MOVE") if move else (b"IMAP4REV1",)
+    def __init__(self, move=True, text=True):
+        # echtes imaplib: Fähigkeiten sind Text (str); Bytes nur zur Absicherung
+        a = ("IMAP4REV1", "MOVE") if move else ("IMAP4REV1",)
+        self.capabilities = a if text else tuple(x.encode() for x in a)
         self.befehle = []
 
     def select(self, name, readonly=False):
@@ -876,6 +878,18 @@ class NeueFunktionen(unittest.TestCase):
         c = AufzeichnenderImap()
         abruf.endgueltig_loeschen(c, "Trash", 9)
         self.assertEqual([x[0] for x in c.befehle], ["select", "uid", "expunge"])
+
+    def test_verschieben_versteht_text_und_bytes_als_faehigkeiten(self):
+        """Regression: imaplib liefert die Fähigkeiten als str – `b" ".join` warf „expected a bytes-like object, str found“."""
+        for text in (True, False):
+            for move in (True, False):
+                a = AufzeichnenderImap(move=move, text=text)
+                abruf.verschieben(a, "INBOX", 7, "Trash")
+                self.assertIn(("uid", "MOVE" if move else "COPY", "7", '"Trash"'), a.befehle, (text, move))
+        a = AufzeichnenderImap(move=True)
+        a.capabilities = ("IMAP4REV1", "REMOVE-ME")                  # „MOVE“ nur als ganzes Wort zählen
+        abruf.verschieben(a, "INBOX", 7, "Trash")
+        self.assertIn(("uid", "COPY", "7", '"Trash"'), a.befehle)
 
     def test_sortierung_standard_neueste_zuerst(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
