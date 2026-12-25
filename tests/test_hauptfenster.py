@@ -126,6 +126,34 @@ class Fenster(unittest.TestCase):
         self.assertTrue(any("Antworten" in t for t in gezeigt["texte"]))
         self.assertTrue(next(v for t, v in gezeigt["aktiv"].items() if "Antworten" in t and "Allen" not in t))
 
+    def test_bilder_automatisch_ist_standard_und_laesst_sich_abschalten(self):
+        self.assertTrue(self.f.bilder_auto)
+        self.assertTrue(self.f.b_auto.isChecked())
+        self.f.bilder_automatisch(False)
+        self.assertFalse(self.f.bilder_auto)
+        self.assertEqual(QSettings("visual-death", "mail").value("bilder_auto"), "0")
+        self.f.bilder_automatisch(True)
+        self.assertTrue(self.f.bilder_auto)
+
+    def test_auto_bilder_laedt_nur_fuer_die_noch_gewaehlte_mail(self):
+        self.f.liste.setCurrentIndex(self.f.modell.index(0))
+        z = self.f.aktuelle()
+        with mock.patch.object(self.f, "bilder_laden") as laden:
+            self.f._auto_bilder(z["id"] + 99999)   # inzwischen andere Mail gewählt
+            laden.assert_not_called()
+            self.f._auto_bilder(z["id"])
+            laden.assert_called_once_with(still=True)
+
+    def test_nur_text_mail_wird_gemerkt_und_bleibt_still(self):
+        self.f.liste.setCurrentIndex(self.f.modell.index(0))
+        nid = self.f.aktuelle()["id"]
+        self.f.bilder_fertig(nid, "", {}, 0, oberflaeche.NUR_TEXT, still=True)
+        self.assertEqual(self.f.s.nachricht(nid)["hat_html"], 0)
+        self.assertNotIn("nur Text", self.f.statuszeile.text())
+        self.f.bilder_fertig(nid, "<p>x</p>", {}, 0, "", still=True)
+        self.assertEqual(self.f.s.nachricht(nid)["hat_html"], 1)
+        self.assertIn(nid, self.f.bilder_cache)
+
     def test_ordnerleiste_ausblenden(self):
         self.f.ordnerleiste(False)
         self.assertFalse(self.f.seite.isVisible())

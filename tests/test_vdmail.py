@@ -908,3 +908,40 @@ class NeueFunktionen(unittest.TestCase):
         m.sortierung = "ungelesen"
         m.setzen(zeilen)
         self.assertEqual(m.zeilen[0]["von"], "Adam")
+
+
+class HatHtml(unittest.TestCase):
+    """Die Mail merkt sich, ob sie HTML hat – nur solche Mails laden beim Öffnen Bilder."""
+
+    def test_mailleser_erkennt_html_und_nur_text(self):
+        from email.message import EmailMessage
+        a = EmailMessage()
+        a["From"], a["To"], a["Subject"] = "A <a@x.example>", "b@x.example", "t"
+        a.set_content("nur Text")
+        b = EmailMessage()
+        b["From"], b["To"], b["Subject"] = "A <a@x.example>", "b@x.example", "h"
+        b.set_content("Text")
+        b.add_alternative("<p>Hallo <img src='https://x.example/a.png'></p>", subtype="html")
+        self.assertFalse(mailleser.lesen(a.as_bytes())["hat_html"])
+        self.assertTrue(mailleser.lesen(b.as_bytes())["hat_html"])
+
+    def test_speicher_legt_flag_ab_aendert_es_und_ruestet_alte_datenbanken_nach(self):
+        import sqlite3
+        import tempfile
+        pfad = os.path.join(tempfile.mkdtemp(), "h.db")
+        alt = sqlite3.connect(pfad)   # Datenbank von vor 0.16.2: ohne Spalte hat_html
+        alt.executescript("create table nachrichten (id integer primary key, konto integer not null, ordner integer not null, uid integer not null, "
+                          "msgid text, von text, von_adresse text, an text, betreff text, datum integer, gelesen integer not null default 0, "
+                          "markiert integer not null default 0, text text, anhaenge text default '', tracker integer not null default 0, unique(ordner, uid));")
+        alt.commit()
+        alt.close()
+        s = Speicher(pfad)
+        self.assertIn("hat_html", {r[1] for r in s.db.execute("pragma table_info(nachrichten)")})
+        k = s.konto_anlegen("K", "k@x.example")
+        o = s.db.execute("insert into ordner(konto, name) values (?, 'INBOX')", (k,)).lastrowid
+        nid = s.speichern(k, o, 1, {"msgid": "<1@x>", "von": "A", "von_adresse": "a@x.example", "an": "k@x.example", "betreff": "b", "text": "t", "hat_html": True})
+        self.assertEqual(s.nachricht(nid)["hat_html"], 1)
+        nid2 = s.speichern(k, o, 2, {"msgid": "<2@x>", "von": "A", "von_adresse": "a@x.example", "an": "k@x.example", "betreff": "b", "text": "t"})
+        self.assertIsNone(s.nachricht(nid2)["hat_html"])   # unbekannt, bis die Mail einmal geöffnet wurde
+        s.html_merken(nid2, False)
+        self.assertEqual(s.nachricht(nid2)["hat_html"], 0)

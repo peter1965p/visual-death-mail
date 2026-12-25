@@ -129,7 +129,7 @@ def lesen(roh: bytes) -> dict:
     an = ", ".join(f"{n} <{a}>" if n else a for n, a in getaddresses([str(m.get("To", ""))]))
     return {"msgid": str(m.get("Message-ID", "")).strip(), "von": name or adresse, "von_adresse": adresse, "an": an,
             "betreff": str(m.get("Subject", "")).strip() or "(ohne Betreff)", "datum": datum, "text": re.sub(r"\n[ \t]*(?:\n[ \t]*)+", "\n\n", text.replace("\r\n", "\n").replace("\r", "\n").replace("\xa0", " ")).strip(),
-            "anhaenge": anhaenge, "tracker": tracker, "antworten_an": str(m.get("Reply-To", "")) or adresse}
+            "anhaenge": anhaenge, "tracker": tracker, "hat_html": html_teil is not None, "antworten_an": str(m.get("Reply-To", "")) or adresse}
 
 
 def antwort_entwurf(n, eigene_adresse: str = "", alle: bool = False) -> dict:

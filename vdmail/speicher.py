@@ -16,7 +16,7 @@ create table if not exists nachrichten (
     id integer primary key, konto integer not null, ordner integer not null references ordner(id) on delete cascade,
     uid integer not null, msgid text, von text, von_adresse text, an text, betreff text, datum integer,
     gelesen integer not null default 0, markiert integer not null default 0, text text, anhaenge text default '',
-    tracker integer not null default 0, unique(ordner, uid));
+    tracker integer not null default 0, hat_html integer, unique(ordner, uid));
 create index if not exists nachrichten_datum on nachrichten(ordner, datum desc);
 create table if not exists vertraut (adresse text primary key);
 create virtual table if not exists suche using fts5(betreff, von, text, content='nachrichten', content_rowid='id',
@@ -75,6 +75,8 @@ class Speicher:
             self.db.execute("alter table konten add column signatur_html text not null default ''")
         if "kalender" not in spalten:
             self.db.execute("alter table konten add column kalender integer not null default 0")
+        if "hat_html" not in {r[1] for r in self.db.execute("pragma table_info(nachrichten)")}:   # NULL = noch unbekannt, 0 = nur Text, 1 = HTML
+            self.db.execute("alter table nachrichten add column hat_html integer")
         if "tief" not in {r[1] for r in self.db.execute("pragma table_info(ordner)")}:
             self.db.execute("alter table ordner add column tief integer")
         self.adressbuch = Adressbuch(self.db)
@@ -183,11 +185,11 @@ class Speicher:
         """Legt eine gelesene Mail ab (m kommt aus mailleser.lesen); gibt die neue ID zurück, bei Dublette None."""
         try:
             cur = self.db.execute(
-                "insert into nachrichten(konto, ordner, uid, msgid, von, von_adresse, an, betreff, datum, gelesen, text, anhaenge, tracker) "
-                "values (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "insert into nachrichten(konto, ordner, uid, msgid, von, von_adresse, an, betreff, datum, gelesen, text, anhaenge, tracker, hat_html) "
+                "values (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (konto, ordner, uid, m.get("msgid"), m.get("von"), m.get("von_adresse"), m.get("an"), m.get("betreff"),
                  m.get("datum") or int(time.time()), int(gelesen), m.get("text", ""), "\n".join(m.get("anhaenge", [])),
-                 int(m.get("tracker", False))))
+                 int(m.get("tracker", False)), None if m.get("hat_html") is None else int(m["hat_html"])))
         except sqlite3.IntegrityError:
             return None
         return cur.lastrowid
@@ -234,6 +236,10 @@ class Speicher:
             except sqlite3.Error:
                 pass
             return False
+
+    def html_merken(self, nid: int, hat_html: bool) -> bool:
+        """Merkt, ob die Mail HTML (und damit Bilder) hat, damit nur solche Mails beim Öffnen Bilder laden."""
+        return self._schreiben_ohne_absturz("update nachrichten set hat_html=? where id=?", (int(hat_html), nid))
 
     def lesen_setzen(self, nid: int, gelesen: bool = True) -> bool:
         return self._schreiben_ohne_absturz("update nachrichten set gelesen=? where id=?", (int(gelesen), nid))

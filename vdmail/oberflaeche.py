@@ -387,6 +387,9 @@ class VerschiebeThread(QThread):
             self.fertig.emit(self.nid, "", str(e)[:200])
 
 
+NUR_TEXT = "Diese Mail hat nur Text, es gibt keine Bilder."
+
+
 class BilderThread(QThread):
     """Holt die Mail, bereinigt das HTML und lädt die Bilder (nur auf Wunsch oder bei vertrauten Absendern)."""
     fertig = pyqtSignal(int, str, object, int, str)
@@ -409,7 +412,7 @@ class BilderThread(QThread):
                 imap.logout()
             html_, quellen, cids, tracker = bilder.aufbereiten(roh)
             if html_ is None:
-                return self.fertig.emit(self.nid, "", {}, 0, "Diese Mail hat nur Text, es gibt keine Bilder.")
+                return self.fertig.emit(self.nid, "", {}, 0, NUR_TEXT)
             self.fertig.emit(self.nid, html_, bilder.bilder_holen(quellen, cids), tracker, "")
         except Exception as e:  # noqa: BLE001
             self.fertig.emit(self.nid, "", {}, 0, str(e)[:200])
@@ -1653,6 +1656,8 @@ class Hauptfenster(QMainWindow):
         self.b_bilder.clicked.connect(lambda _=False: self.bilder_laden())
         self.b_traut = BandKnopf("🛡", "Vertrauen", klein=True, tipp="Bilder dieses Absenders künftig automatisch zeigen")
         self.b_traut.clicked.connect(self.vertrauen_umschalten)
+        self.bilder_auto = self.einst.value("bilder_auto", "1") in ("1", 1, True, "true")
+        self.bilder_cache = {}
         self.hell = self.aussehen["hell"]
         self.b_modus = BandKnopf("☀", "Hell", klein=True, tipp="Mails mit Bildern hell oder dunkel anzeigen")
         self.b_modus.clicked.connect(self.modus_umschalten)
@@ -1697,6 +1702,10 @@ class Hauptfenster(QMainWindow):
         self.b_ordner.setChecked(True)
         self.b_ordner.clicked.connect(lambda _=False: self.ordnerleiste(self.b_ordner.isChecked()))
         self.band.gruppe(ansicht, "Ordnerleiste", self.b_ordner)
+        self.b_auto = BandKnopf("🖼", "Bilder\nautomatisch", umschaltbar=True, tipp="HTML-Mails zeigen ihre Bilder gleich beim Öffnen (Tracking-Pixel bleiben blockiert)")
+        self.b_auto.setChecked(self.bilder_auto)
+        self.b_auto.clicked.connect(lambda _=False: self.bilder_automatisch(self.b_auto.isChecked()))
+        self.band.gruppe(ansicht, "HTML-Mails", self.b_auto)
         ansicht.addStretch(1)
         QShortcut(QKeySequence(Qt.Key.Key_Delete), self.liste, activated=lambda: self.verschieben("loeschen"))
         # Leiste für Termineinladungen
@@ -2106,13 +2115,27 @@ class Hauptfenster(QMainWindow):
         self.kopf_html = self.kopf(html.escape(n["betreff"] or ""), unter) + warn
         self.leser.setHtml(self.kopf_html + f'<div style="margin:14px 22px 30px 22px;line-height:1.55">{text}</div></body>')
         self.ordner_titel_aktualisieren()
-        if vertraut and not self.demo:
+        if not self.demo and (vertraut or (self.bilder_auto and n["hat_html"] != 0)):   # HTML-Mails zeigen ihre Bilder gleich; Tracking-Pixel bleiben blockiert
+            QTimer.singleShot(250, lambda nid=n["id"]: self._auto_bilder(nid))   # erst wenn man bei der Mail bleibt (nicht beim Durchblättern)
+
+    def _auto_bilder(self, nid):
+        z = self.aktuelle()
+        if z and z["id"] == nid:
             self.bilder_laden(still=True)
+
+    def bilder_automatisch(self, an):
+        self.bilder_auto = an
+        self.b_auto.setChecked(an)
+        self.einst.setValue("bilder_auto", "1" if an else "0")
+        self.status("HTML-Mails zeigen ihre Bilder automatisch" if an else "Bilder werden nur noch auf Knopfdruck oder bei vertrauten Absendern geladen")
 
     def bilder_laden(self, still=False):
         z = self.aktuelle()
         if not z or self.demo:
             return
+        if z["id"] in self.bilder_cache:   # schon geholt: sofort wieder zeigen
+            html_, daten, tracker = self.bilder_cache[z["id"]]
+            return self.bilder_fertig(z["id"], html_, daten, tracker, "", still=still)
         self.status("Bilder werden geholt …")
         self.bilder_thread = BilderThread(self.pfad, z["id"])
         self.bilder_thread.fertig.connect(lambda *a, st=still: self.bilder_fertig(*a, still=st))
@@ -2122,8 +2145,15 @@ class Hauptfenster(QMainWindow):
         z = self.aktuelle()
         if not z or z["id"] != nid:
             return  # inzwischen eine andere Mail geöffnet
+        if fehler == NUR_TEXT:
+            self.s.html_merken(nid, False)   # nächstes Mal gar nicht erst nachfragen
+            return None if still else self.status(fehler)
         if fehler:
             return self.status(fehler if not still else f"Bilder nicht geholt: {fehler}")
+        self.s.html_merken(nid, True)
+        self.bilder_cache[nid] = (html_, daten, tracker)
+        while len(self.bilder_cache) > 12:
+            self.bilder_cache.pop(next(iter(self.bilder_cache)))
         self.letzte = (nid, html_, daten, tracker)
         doc = self.leser.document()
         for i, d in daten.items():
