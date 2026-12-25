@@ -111,6 +111,21 @@ class Fenster(unittest.TestCase):
         self.f.lesebereich("rechts")
         self.assertEqual(self.f.teiler.orientation(), Qt.Orientation.Horizontal)
 
+    def test_rechtsklick_menue_waehlt_die_mail_und_bietet_loeschen(self):
+        from PyQt6.QtWidgets import QMenu
+        gezeigt = {}
+
+        def merke(menue, *a):
+            gezeigt["texte"] = [x.text() for x in menue.actions() if not x.isSeparator()]
+            gezeigt["aktiv"] = {x.text(): x.isEnabled() for x in menue.actions() if not x.isSeparator()}
+        pos = self.f.liste.visualRect(self.f.modell.index(1)).center()
+        with mock.patch.object(QMenu, "exec", merke):
+            self.f.liste_menue(pos)
+        self.assertEqual(self.f.liste.currentIndex().row(), 1)
+        self.assertTrue(any("Löschen" in t for t in gezeigt["texte"]))
+        self.assertTrue(any("Antworten" in t for t in gezeigt["texte"]))
+        self.assertTrue(next(v for t, v in gezeigt["aktiv"].items() if "Antworten" in t and "Allen" not in t))
+
     def test_ordnerleiste_ausblenden(self):
         self.f.ordnerleiste(False)
         self.assertFalse(self.f.seite.isVisible())

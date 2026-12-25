@@ -1628,6 +1628,8 @@ class Hauptfenster(QMainWindow):
         self.liste.setVerticalScrollMode(QListView.ScrollMode.ScrollPerPixel)
         ml.addWidget(self.liste, 1)
         self.liste.selectionModel().currentChanged.connect(self.mail_gewaehlt)
+        self.liste.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.liste.customContextMenuRequested.connect(self.liste_menue)
 
         # Leser
         rechts = QWidget()
@@ -1968,6 +1970,27 @@ class Hauptfenster(QMainWindow):
                     self.liste.blockSignals(False)
                     break
         self.status(self.statuszeile.text())
+
+    def liste_menue(self, pos):
+        """Rechtsklick auf eine Mail: wählt sie aus und zeigt die Aktionen des Bandes (ausgegraut, was gerade nicht geht)."""
+        i = self.liste.indexAt(pos)
+        if not i.isValid():
+            return
+        if self.liste.currentIndex() != i:
+            self.liste.setCurrentIndex(i)
+        m = QMenu(self.liste)
+        eintraege = ((self.b_antwort, "↩"), (self.b_alle, "↩↩"), (self.b_weiter, "➦"), None,
+                     (self.b_stern, "★"), (self.b_ungelesen, "●"), (self.b_termin, "📅"), None,
+                     (self.b_archiv, "🗄"), (self.b_spam, "🚫"), (self.b_loesch, "🗑"))
+        for e in eintraege:
+            if e is None:
+                m.addSeparator()
+                continue
+            knopf, symbol = e
+            akt = m.addAction(f"{symbol}   {knopf.text().strip()}")
+            akt.setEnabled(knopf.isEnabled())
+            akt.triggered.connect(lambda _=False, k=knopf: k.click())
+        m.exec(self.liste.viewport().mapToGlobal(pos))
 
     def filtern(self, art):
         """Alle, nur Ungelesene oder nur Markierte zeigen (Kopf der Liste)."""
