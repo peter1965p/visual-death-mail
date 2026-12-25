@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import (QSystemTrayIcon, QApplication, QComboBox, QDialog, 
 
 import json
 
+from .band import Band, BandKnopf, avatar_bild, avatar_daten
 from . import VERSION, adressbuch_ansicht, einstellungen_ansicht, leiste as seitenleiste, autokonfig, signatur, ablage, abruf, aufruf, bilder, einladung, gkalender, google, kalender, kalender_ansicht, karte, ki, mailleser, schluessel, thunderbird, todespost, update_ui
 
 BLAU, ORANGE, GRUEN = "#5aa0e6", "#f5a623", "#39ff14"  # Grün nur für „NEU“
@@ -98,12 +99,27 @@ QListWidget::item:selected {{ background: #2c303b; color: {orange}; }}
 QTreeWidget {{ background: transparent; border: 0; outline: 0; }}
 QTreeWidget::item {{ padding: 5px 4px; margin: 0; }}
 QTreeWidget::item:hover {{ background: #232630; }}
-QTreeWidget::item:selected {{ background: #2c303b; color: {orange}; }}
+QTreeWidget::item:selected {{ background: #1f2e4d; color: #e7e8ec; }}
 QTreeWidget::branch {{ background: transparent; }}
-QTreeWidget::branch:selected {{ background: #2c303b; }}
+QTreeWidget::branch:selected {{ background: #1f2e4d; }}
 QListView {{ background: #1a1c22; border: 0; outline: 0; }}
 QTextBrowser {{ background: #1a1c22; border: 0; padding: 0; }}
-QSplitter::handle {{ background: #383b47; width: 1px; }}
+QSplitter::handle {{ background: #383b47; width: 1px; height: 1px; }}
+QFrame#band {{ background: #1c1e24; border-bottom: 1px solid #383b47; }}
+QFrame#bandkopf {{ background: #15171c; border-bottom: 1px solid #2a2d38; }}
+QWidget#bandseite {{ background: #1c1e24; }}
+QPushButton#reiter {{ border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding: 9px 16px 7px 16px; color: #9a9eab; background: transparent; }}
+QPushButton#reiter:hover {{ color: #e7e8ec; }}
+QPushButton#reiter:checked {{ color: #e7e8ec; border-bottom: 2px solid {orange}; }}
+QToolButton#bandknopf {{ background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 3px 6px; color: #e7e8ec; font-size: 12px; }}
+QToolButton#bandknopf:hover {{ background: #252833; border-color: #383b47; }}
+QToolButton#bandknopf:checked {{ background: #1f2e4d; border-color: {blau}; }}
+QToolButton#bandknopf:disabled {{ color: #5d6170; }}
+QLabel#gruppenname {{ color: #7d8190; font-size: 11px; }}
+QFrame#bandtrenner {{ background: #383b47; margin: 4px 6px 14px 6px; }}
+QPushButton#chip {{ border: 0; border-radius: 13px; padding: 4px 13px; color: #9a9eab; background: transparent; }}
+QPushButton#chip:hover {{ background: #252833; color: #e7e8ec; }}
+QPushButton#chip:checked {{ background: #1f2e4d; color: {blau}; font-weight: 600; }}
 QLabel#klein {{ color: #9a9eab; font-size: 11px; }}
 QFrame#karte {{ background: #252833; border: 1px solid #383b47; border-radius: 12px; }}
 QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
@@ -152,8 +168,10 @@ SORTIERUNGEN = {  # Schlüssel: (Anzeigename, Sortierfunktion, absteigend?)
 class ListenModell(QAbstractListModel):
     def __init__(self):
         super().__init__()
-        self.zeilen = []
+        self.zeilen = []   # was die Liste zeigt (sortiert, gefiltert)
+        self.roh = []      # alle Mails der Ansicht, ungefiltert
         self.sortierung = "neu"
+        self.filter = "alle"   # alle | ungelesen | markiert
 
     def sortiert(self, zeilen):
         _, schluessel, absteigend = SORTIERUNGEN[self.sortierung]
@@ -163,8 +181,22 @@ class ListenModell(QAbstractListModel):
             return list(zeilen)  # Ansicht ohne diese Spalte (z. B. KI-Übersicht): Reihenfolge der Abfrage lassen
 
     def setzen(self, zeilen):
+        self.roh = list(zeilen)
+        self.neu_ordnen()
+
+    def _passt(self, z) -> bool:
+        try:
+            return (not z["gelesen"]) if self.filter == "ungelesen" else bool(z["markiert"])
+        except (KeyError, IndexError):
+            return True  # Ansicht ohne diese Spalte (z. B. KI-Übersicht)
+
+    def neu_ordnen(self):
+        """Sortierung oder Filter haben sich geändert: Liste aus `roh` neu aufbauen."""
         self.beginResetModel()
-        self.zeilen = self.sortiert(zeilen)
+        zeilen = self.sortiert(self.roh)
+        if self.filter != "alle":
+            zeilen = [z for z in zeilen if self._passt(z)]
+        self.zeilen = zeilen
         self.endResetModel()
 
     def rowCount(self, parent=QModelIndex()):
@@ -178,6 +210,7 @@ class ListenModell(QAbstractListModel):
 
 class Zeile(QStyledItemDelegate):
     HOEHE = 74
+    avatare: dict = {}   # (Buchstaben, Farbe) -> fertiges Kreisbild
 
     def sizeHint(self, option, index):
         return QSize(option.rect.width(), self.HOEHE)
@@ -188,20 +221,25 @@ class Zeile(QStyledItemDelegate):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = option.rect.adjusted(6, 2, -6, -2)
         gewaehlt = bool(option.state & option.state.__class__.State_Selected)
+        ungelesen = not z["gelesen"]
         if gewaehlt:
-            p.setBrush(QColor("#2c303b"))
-            p.setPen(QPen(QColor(ORANGE), 1.4))
-            p.drawRoundedRect(r, 9, 9)
+            p.setBrush(QColor("#1f2e4d"))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.drawRoundedRect(r, 8, 8)
         elif option.state & option.state.__class__.State_MouseOver:
             p.setBrush(QColor("#22252d"))
             p.setPen(Qt.PenStyle.NoPen)
-            p.drawRoundedRect(r, 9, 9)
-        ungelesen = not z["gelesen"]
-        if ungelesen:
+            p.drawRoundedRect(r, 8, 8)
+        if ungelesen:  # blauer Balken am linken Rand, wie bei Outlook
             p.setBrush(QColor(BLAU))
             p.setPen(Qt.PenStyle.NoPen)
-            p.drawEllipse(r.left() + 9, r.top() + 14, 8, 8)
-        x, breite = r.left() + 26, r.width() - 36
+            p.drawRoundedRect(QRectF(r.left(), r.top() + 8, 3.5, r.height() - 16), 1.75, 1.75)
+        ini, farbe = avatar_daten(z["von"], z["von_adresse"] if "von_adresse" in z.keys() else "")
+        schluessel = (ini, farbe)
+        if schluessel not in self.avatare:
+            self.avatare[schluessel] = QPixmap.fromImage(avatar_bild(ini, farbe, 38))
+        p.drawPixmap(r.left() + 12, r.top() + (r.height() - 38) // 2, self.avatare[schluessel])
+        x, breite = r.left() + 60, r.width() - 70
         fett, normal = QFont(option.font), QFont(option.font)
         fett.setBold(True)
         fett.setPointSizeF(10.2)
@@ -1495,28 +1533,24 @@ class Hauptfenster(QMainWindow):
         self.leiste = seitenleiste.Leiste(zentrum)
         self.adressbuch = None
         self.planung = None
-        wurzel = QHBoxLayout(grund)
+        aussen = QVBoxLayout(grund)
+        aussen.setContentsMargins(0, 0, 0, 0)
+        aussen.setSpacing(0)
+        self.band = Band(f'<span style="font-size:15px;font-weight:700;color:{BLAU}">Visual Death</span> '
+                         f'<span style="font-size:15px;font-weight:700;color:{ORANGE}">Mail</span>')
+        aussen.addWidget(self.band)
+        koerper = QWidget()
+        aussen.addWidget(koerper, 1)
+        wurzel = QHBoxLayout(koerper)
         wurzel.setContentsMargins(0, 0, 0, 0)
         wurzel.setSpacing(0)
 
         # Seitenleiste
-        seite = QWidget()
+        seite = self.seite = QWidget()
         seite.setObjectName("seite")
-        seite.setFixedWidth(300)
+        seite.setFixedWidth(270)
         sl = QVBoxLayout(seite)
-        sl.setContentsMargins(0, 14, 0, 12)
-        titel = QLabel(f'<span style="font-size:17px;font-weight:700;color:{BLAU}">Visual Death</span> '
-                       f'<span style="font-size:17px;font-weight:700;color:{ORANGE}">Mail</span>')
-        titel.setContentsMargins(16, 0, 0, 0)
-        sl.addWidget(titel)
-        neu = QPushButton("＋  Neue Mail")
-        neu.setObjectName("voll")
-        neu.clicked.connect(lambda _=False: self.neue_mail())
-        neu.setContentsMargins(12, 0, 12, 0)
-        box = QHBoxLayout()
-        box.setContentsMargins(14, 0, 14, 8)
-        box.addWidget(neu)
-        sl.addLayout(box)
+        sl.setContentsMargins(0, 10, 0, 12)
         self.baum = QTreeWidget()  # wie bei Thunderbird: Konten mit ihren Ordnern und den Zahlen der ungelesenen Mails
         self.baum.setHeaderHidden(True)
         self.baum.setColumnCount(2)
@@ -1570,6 +1604,21 @@ class Hauptfenster(QMainWindow):
         self.sortknopf.setMenu(menue)
         suchzeile.addWidget(self.sortknopf)
         ml.addLayout(suchzeile)
+        chips = QHBoxLayout()
+        chips.setContentsMargins(0, 2, 0, 2)
+        chips.setSpacing(4)
+        self.chips = {}
+        for schl, name in (("alle", "Alle"), ("ungelesen", "Ungelesen"), ("markiert", "Markiert")):
+            c = QPushButton(name)
+            c.setObjectName("chip")
+            c.setCheckable(True)
+            c.setChecked(schl == "alle")
+            c.setCursor(Qt.CursorShape.PointingHandCursor)
+            c.clicked.connect(lambda _=False, k=schl: self.filtern(k))
+            chips.addWidget(c)
+            self.chips[schl] = c
+        chips.addStretch(1)
+        ml.addLayout(chips)
         self.liste = QListView()
         self.liste.setModel(self.modell)
         self.liste.setItemDelegate(Zeile())
@@ -1584,54 +1633,69 @@ class Hauptfenster(QMainWindow):
         rechts = QWidget()
         rl = QVBoxLayout(rechts)
         rl.setContentsMargins(0, 0, 0, 0)
-        leiste = QHBoxLayout()
-        leiste.setContentsMargins(18, 12, 18, 4)
-        self.b_antwort = QPushButton("↩  Antworten")
+        self.b_neu = BandKnopf("✉", "Neue Mail", farbe=ORANGE, tipp="Neue Mail schreiben (Strg+N)")
+        self.b_neu.clicked.connect(lambda _=False: self.neue_mail())
+        self.b_antwort = BandKnopf("↩", "Antworten")
         self.b_antwort.clicked.connect(lambda _=False: self.antworten())
-        self.b_alle = QPushButton("↩↩  Allen")
-        self.b_alle.setToolTip("Antwort an alle Empfänger der Mail")
+        self.b_alle = BandKnopf("↩↩", "Allen antworten", klein=True, tipp="Antwort an alle Empfänger der Mail")
         self.b_alle.clicked.connect(lambda _=False: self.antworten(alle=True))
-        self.b_stern = QPushButton("★  Markieren")
+        self.b_weiter = BandKnopf("➦", "Weiterleiten", klein=True)
+        self.b_weiter.clicked.connect(self.weiterleiten)
+        self.b_stern = BandKnopf("★", "Markieren", klein=True)
         self.b_stern.clicked.connect(self.markieren)
-        self.b_ungelesen = QPushButton("●  Ungelesen")
+        self.b_ungelesen = BandKnopf("●", "Ungelesen", klein=True)
         self.b_ungelesen.clicked.connect(self.ungelesen)
-        self.b_bilder = QPushButton("🖼  Mit Bildern")
-        self.b_bilder.setToolTip("Lädt die Bilder dieser Mail und zeigt sie an (Tracking-Pixel bleiben blockiert)")
+        self.b_termin = BandKnopf("📅", "Termin", klein=True, tipp="Termin aus dieser Mail anlegen")
+        self.b_termin.clicked.connect(lambda _=False: self.termin_aus_mail())
+        self.b_bilder = BandKnopf("🖼", "Mit Bildern", klein=True, tipp="Lädt die Bilder dieser Mail und zeigt sie an (Tracking-Pixel bleiben blockiert)")
         self.b_bilder.clicked.connect(lambda _=False: self.bilder_laden())
+        self.b_traut = BandKnopf("🛡", "Vertrauen", klein=True, tipp="Bilder dieses Absenders künftig automatisch zeigen")
+        self.b_traut.clicked.connect(self.vertrauen_umschalten)
         self.hell = self.aussehen["hell"]
-        self.b_modus = QPushButton()
-        self.b_modus.setToolTip("Mails mit Bildern hell oder dunkel anzeigen")
+        self.b_modus = BandKnopf("☀", "Hell", klein=True, tipp="Mails mit Bildern hell oder dunkel anzeigen")
         self.b_modus.clicked.connect(self.modus_umschalten)
         self.modus_text()
-        self.b_termin = QPushButton("📅  Termin")
-        self.b_termin.setToolTip("Termin aus dieser Mail anlegen")
-        self.b_termin.clicked.connect(lambda _=False: self.termin_aus_mail())
-        self.b_traut = QPushButton("🛡  Vertrauen")
-        self.b_traut.setToolTip("Bilder dieses Absenders künftig automatisch zeigen")
-        self.b_traut.clicked.connect(self.vertrauen_umschalten)
-        self.b_weiter = QPushButton("➦  Weiterleiten")
-        self.b_weiter.clicked.connect(self.weiterleiten)
-        self.b_archiv = QPushButton("🗄  Archivieren")
-        self.b_archiv.setToolTip("Verschiebt die Mail ins Archiv des Kontos (bei Gmail „Alle Nachrichten“)")
+        self.b_archiv = BandKnopf("🗄", "Archivieren", klein=True, tipp="Verschiebt die Mail ins Archiv des Kontos (bei Gmail „Alle Nachrichten“)")
         self.b_archiv.clicked.connect(lambda _=False: self.verschieben("archiv"))
-        self.b_spam = QPushButton("🚫  Spam")
-        self.b_spam.setToolTip("Verschiebt die Mail in den Spam-Ordner des Kontos")
+        self.b_spam = BandKnopf("🚫", "Spam", klein=True, tipp="Verschiebt die Mail in den Spam-Ordner des Kontos")
         self.b_spam.clicked.connect(lambda _=False: self.verschieben("spam"))
-        self.b_loesch = QPushButton("🗑  Löschen")
-        self.b_loesch.setToolTip("In den Papierkorb (Entf); liegt die Mail schon dort, wird sie endgültig gelöscht")
+        self.b_loesch = BandKnopf("🗑", "Löschen", tipp="In den Papierkorb (Entf); liegt die Mail schon dort, wird sie endgültig gelöscht")
         self.b_loesch.clicked.connect(lambda _=False: self.verschieben("loeschen"))
-        oben = QHBoxLayout()
-        oben.setContentsMargins(18, 12, 18, 0)
-        for b in (self.b_antwort, self.b_alle, self.b_weiter, self.b_archiv, self.b_spam, self.b_loesch):
+        self.b_abrufen = BandKnopf("⟳", "Abrufen", tipp="Neue Post abrufen (Strg+R)")
+        self.b_abrufen.clicked.connect(lambda _=False: self.abrufen())
+        self.b_ki = BandKnopf("✦", "KI-Tages-\nübersicht", farbe=BLAU)
+        self.b_ki.clicked.connect(lambda _=False: self.ki_starten())
+        for b in (self.b_antwort, self.b_alle, self.b_weiter, self.b_archiv, self.b_spam, self.b_loesch,
+                  self.b_stern, self.b_ungelesen, self.b_bilder, self.b_traut, self.b_modus, self.b_termin):
             b.setEnabled(False)
-            oben.addWidget(b)
-        oben.addStretch()
-        rl.addLayout(oben)
-        for b in (self.b_stern, self.b_ungelesen, self.b_bilder, self.b_traut, self.b_modus, self.b_termin):
-            b.setEnabled(False)
-            leiste.addWidget(b)
-        leiste.addStretch()
-        rl.addLayout(leiste)
+        start = self.band.reiter("Start")
+        self.band.gruppe(start, "Neu", self.b_neu)
+        self.band.gruppe(start, "Löschen", self.b_loesch, [self.b_archiv, self.b_spam])
+        self.band.gruppe(start, "Antworten", self.b_antwort, [self.b_alle, self.b_weiter])
+        self.band.gruppe(start, "Kennzeichen", [self.b_stern, self.b_ungelesen, self.b_termin])
+        self.band.gruppe(start, "Bilder", [self.b_bilder, self.b_traut, self.b_modus])
+        self.band.gruppe(start, "Senden/Empfangen", self.b_abrufen, self.b_ki)
+        start.addStretch(1)
+        ansicht = self.band.reiter("Ansicht")
+        self.sortknoepfe = {}
+        spalten = ([], [])
+        for i, (schl, (name, _, _)) in enumerate(SORTIERUNGEN.items()):
+            k = BandKnopf(("↓", "↑", "👤", "Aa", "●", "★")[i], name, klein=True, umschaltbar=True)
+            k.setChecked(schl == self.modell.sortierung)
+            k.clicked.connect(lambda _=False, sk=schl: self.sortieren(sk))
+            self.sortknoepfe[schl] = k
+            spalten[i // 3].append(k)
+        self.band.gruppe(ansicht, "Anordnen nach", *spalten)
+        self.b_rechts = BandKnopf("◧", "Rechts", umschaltbar=True, tipp="Lesebereich rechts neben der Liste")
+        self.b_rechts.clicked.connect(lambda _=False: self.lesebereich("rechts"))
+        self.b_unten = BandKnopf("⬒", "Unten", umschaltbar=True, tipp="Lesebereich unter der Liste")
+        self.b_unten.clicked.connect(lambda _=False: self.lesebereich("unten"))
+        self.band.gruppe(ansicht, "Lesebereich", self.b_rechts, self.b_unten)
+        self.b_ordner = BandKnopf("▤", "Ordner", umschaltbar=True, tipp="Ordnerleiste ein- oder ausblenden")
+        self.b_ordner.setChecked(True)
+        self.b_ordner.clicked.connect(lambda _=False: self.ordnerleiste(self.b_ordner.isChecked()))
+        self.band.gruppe(ansicht, "Ordnerleiste", self.b_ordner)
+        ansicht.addStretch(1)
         QShortcut(QKeySequence(Qt.Key.Key_Delete), self.liste, activated=lambda: self.verschieben("loeschen"))
         # Leiste für Termineinladungen
         self.einl_box = QFrame()
@@ -1679,13 +1743,14 @@ class Hauptfenster(QMainWindow):
         self.leser.anchorClicked.connect(self.link_geklickt)
         rl.addWidget(self.leser, 1)
 
-        teiler = QSplitter()
+        teiler = self.teiler = QSplitter()
         teiler.addWidget(mitte)
         teiler.addWidget(rechts)
         teiler.setSizes([470, 660])
         teiler.setChildrenCollapsible(False)
         wurzel.addWidget(seite)
         wurzel.addWidget(teiler, 1)
+        self.lesebereich(self.einst.value("lesebereich", "rechts") if self.einst.value("lesebereich", "rechts") in ("rechts", "unten") else "rechts", speichern=False)
 
         self.statuszeile = QLabel("")
         self.statusBar().addWidget(self.statuszeile, 1)
@@ -1904,14 +1969,38 @@ class Hauptfenster(QMainWindow):
                     break
         self.status(self.statuszeile.text())
 
+    def filtern(self, art):
+        """Alle, nur Ungelesene oder nur Markierte zeigen (Kopf der Liste)."""
+        self.modell.filter = art
+        for k, c in self.chips.items():
+            c.setChecked(k == art)
+        self.modell.neu_ordnen()
+        self.status({"alle": "Alle Mails", "ungelesen": "Nur ungelesene Mails", "markiert": "Nur markierte Mails"}[art] + f" · {len(self.modell.zeilen)} angezeigt")
+
+    def lesebereich(self, wo, speichern=True):
+        """Lesebereich rechts neben oder unter der Liste (Ansicht im Band)."""
+        rechts = wo == "rechts"
+        self.teiler.setOrientation(Qt.Orientation.Horizontal if rechts else Qt.Orientation.Vertical)
+        self.teiler.setSizes([470, 660] if rechts else [300, 460])
+        self.b_rechts.setChecked(rechts)
+        self.b_unten.setChecked(not rechts)
+        if speichern:
+            self.einst.setValue("lesebereich", wo)
+
+    def ordnerleiste(self, zeigen):
+        self.seite.setVisible(zeigen)
+        self.b_ordner.setChecked(zeigen)
+
     def sortieren(self, schluessel):
         """Ordnet die Liste neu; die Wahl bleibt für den nächsten Start gespeichert."""
         self.modell.sortierung = schluessel
         QSettings("visual-death", "mail").setValue("sortierung", schluessel)
         for k, akt in self.sortaktionen.items():
             akt.setChecked(k == schluessel)
+        for k, kn in self.sortknoepfe.items():
+            kn.setChecked(k == schluessel)
         gewaehlt = (self.aktuelle() or {}).get("id") if self.aktuelle() else None
-        self.modell.setzen(self.modell.zeilen)
+        self.modell.neu_ordnen()
         if gewaehlt is not None:
             for r, z in enumerate(self.modell.zeilen):
                 if z["id"] == gewaehlt:
@@ -1982,8 +2071,13 @@ class Hauptfenster(QMainWindow):
             links = " ".join(f'<a href="anhang:{i}" style="color:{BLAU};text-decoration:none">📎 {html.escape(a)}</a>' for i, a in echte)
             anh = f'<div style="margin-top:8px">{links}</div><div style="color:#7d8190;margin-top:3px">Anklicken zum Speichern</div>'
         d = datetime.fromtimestamp(n["datum"]).strftime("%A, %d. %B %Y, %H:%M") if n["datum"] else ""
-        unter = (f'<div style="margin-top:10px;color:#9a9eab"><b style="color:{ORANGE}">{html.escape(n["von"] or "")}</b> '
-                 f'&lt;{html.escape(n["von_adresse"] or "")}&gt;<br>an {html.escape(n["an"] or "")} · {d}</div>{anh}')
+        ini, farbe = avatar_daten(n["von"], n["von_adresse"])
+        bild_name = f"vdavatar:{ini}{farbe[1:]}"
+        self.leser.document().addResource(QTextDocument.ResourceType.ImageResource, QUrl(bild_name), avatar_bild(ini, farbe, 44))
+        unter = (f'<table cellspacing="0" cellpadding="0" style="margin-top:12px"><tr><td width="58" valign="middle"><img src="{bild_name}" width="44" height="44"></td>'
+                 f'<td valign="middle"><b style="color:{ORANGE};font-size:15px">{html.escape(n["von"] or n["von_adresse"] or "")}</b> '
+                 f'<span style="color:#9a9eab">&lt;{html.escape(n["von_adresse"] or "")}&gt;</span><br>'
+                 f'<span style="color:#9a9eab">an {html.escape(n["an"] or "")} · {d}</span></td></tr></table>{anh}')
         text = mailleser.text_zu_html(n["text"] or "(kein Text)", BLAU)
         self.html_id = None
         self.kopf_html = self.kopf(html.escape(n["betreff"] or ""), unter) + warn
@@ -2133,6 +2227,7 @@ class Hauptfenster(QMainWindow):
             if zeile["id"] == nid:
                 self.modell.beginRemoveRows(QModelIndex(), r, r)
                 del self.modell.zeilen[r]
+                self.modell.roh = [x for x in self.modell.roh if x["id"] != nid]
                 self.modell.endRemoveRows()
                 if self.modell.zeilen:
                     self.liste.setCurrentIndex(self.modell.index(min(r, len(self.modell.zeilen) - 1)))

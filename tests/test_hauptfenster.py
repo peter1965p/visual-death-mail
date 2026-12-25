@@ -68,7 +68,61 @@ class Fenster(unittest.TestCase):
         texte = {b.text() for b in self.f.findChildren(oberflaeche.QPushButton)}
         for weg in ("⟳  Abrufen", "＋  Konto", "📅  Kalender", "⚙  Schalter", "✍  Signaturen", "✦  KI-Tagesübersicht"):
             self.assertNotIn(weg, texte)
-        self.assertIn("＋  Neue Mail", texte)
+        self.assertNotIn("＋  Neue Mail", texte)   # steht jetzt im Band
+        self.assertEqual(self.f.b_neu.text(), "Neue Mail")
+
+    def test_band_hat_reiter_und_die_knoepfe_der_mail(self):
+        self.assertEqual(list(self.f.band.reiter_knoepfe), ["Start", "Ansicht"])
+        self.assertTrue(self.f.b_loesch.isVisibleTo(self.f.band))
+        self.assertFalse(self.f.b_antwort.isEnabled())      # ohne gewählte Mail
+        self.f.liste.setCurrentIndex(self.f.modell.index(0))
+        self.assertTrue(self.f.b_antwort.isEnabled())
+        self.f.band.waehlen(1)
+        self.assertIs(self.f.band.seiten.currentIndex(), 1)
+
+    def test_beschriftung_mit_symbol_bleibt_kompatibel(self):
+        self.f.b_traut.setText("🛡  Vertraut ✓")
+        self.assertEqual(self.f.b_traut.text().strip(), "Vertraut ✓")
+
+    def test_filter_ungelesen_und_markiert(self):
+        alle = len(self.f.modell.zeilen)
+        self.f.filtern("ungelesen")
+        self.assertTrue(all(not z["gelesen"] for z in self.f.modell.zeilen))
+        self.assertLessEqual(len(self.f.modell.zeilen), alle)
+        self.f.filtern("markiert")
+        self.assertTrue(all(z["markiert"] for z in self.f.modell.zeilen))
+        self.f.filtern("alle")
+        self.assertEqual(len(self.f.modell.zeilen), alle)
+        self.assertTrue(self.f.chips["alle"].isChecked())
+
+    def test_sortieren_behaelt_den_filter(self):
+        self.f.filtern("ungelesen")
+        n = len(self.f.modell.zeilen)
+        self.f.sortieren("alt")
+        self.assertEqual(len(self.f.modell.zeilen), n)
+        self.assertTrue(self.f.sortknoepfe["alt"].isChecked())
+        self.assertFalse(self.f.sortknoepfe["neu"].isChecked())
+
+    def test_lesebereich_rechts_und_unten_wird_gemerkt(self):
+        from PyQt6.QtCore import Qt
+        self.f.lesebereich("unten")
+        self.assertEqual(self.f.teiler.orientation(), Qt.Orientation.Vertical)
+        self.assertEqual(QSettings("visual-death", "mail").value("lesebereich"), "unten")
+        self.f.lesebereich("rechts")
+        self.assertEqual(self.f.teiler.orientation(), Qt.Orientation.Horizontal)
+
+    def test_ordnerleiste_ausblenden(self):
+        self.f.ordnerleiste(False)
+        self.assertFalse(self.f.seite.isVisible())
+        self.f.ordnerleiste(True)
+        self.assertTrue(self.f.seite.isVisible())
+
+    def test_avatar_farbe_ist_pro_absender_stabil(self):
+        from vdmail.band import avatar_daten
+        self.assertEqual(avatar_daten("Marie Köhler", "m@x.example"), avatar_daten("Marie Köhler", "m@x.example"))
+        self.assertEqual(avatar_daten("Marie Köhler", "m@x.example")[0], "MK")
+        self.assertEqual(avatar_daten("", "jonas.weber@y.example")[0], "JW")
+        self.assertEqual(avatar_daten(None, None)[0], "?")
 
     def test_aussehen_gilt_sofort(self):
         self.f.aussehen_anwenden({**self.f.aussehen, "akzent": "gruen", "schrift": "DejaVu Sans", "groesse": 16, "abruf_minuten": 10, "hell": True})
