@@ -1566,6 +1566,8 @@ class Hauptfenster(QMainWindow):
         self.baum.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self.baum.currentItemChanged.connect(self.baum_gewaehlt)
         self.baum.itemClicked.connect(self.baum_geklickt)
+        self.baum.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.baum.customContextMenuRequested.connect(self.baum_menue)
         self.baum.itemCollapsed.connect(lambda it: self._zu.add(it.data(0, Qt.ItemDataRole.UserRole)))
         self.baum.itemExpanded.connect(lambda it: self._zu.discard(it.data(0, Qt.ItemDataRole.UserRole)))
         sl.addWidget(self.baum, 1)
@@ -1933,6 +1935,36 @@ class Hauptfenster(QMainWindow):
         it = self.baum.currentItem()
         if it is not None:
             self.baum_gewaehlt(it, None)
+
+    def baum_aktionen(self, daten) -> list[tuple[str, object]]:
+        """Die Einträge des Rechtsklick-Menüs im Ordnerbaum für einen Knoten (Konto, Ordner, Sammelansicht); leer = kein Menü."""
+        if not daten:
+            return []
+        konto = daten[0] if daten[0] != "kopf" else daten[1]
+        aus = [("⟳  Jetzt abrufen", self.abrufen)]
+        if daten[0] == "kopf" and len(daten) == 2 and daten[1]:      # Konto
+            aus += [("✔  Alle Mails des Kontos als gelesen markieren", lambda: self.alles_gelesen(konto, None)),
+                    ("⚙  Kontoeinstellungen …", lambda: self.einstellungen_zeigen("Konten"))]
+        elif daten[0] != "kopf" and daten[0] and isinstance(daten[1], int):          # echter Ordner
+            aus += [("✔  Alle Mails des Ordners als gelesen markieren", lambda: self.alles_gelesen(konto, daten[1]))]
+        return aus
+
+    def baum_menue(self, pos):
+        it = self.baum.itemAt(pos)
+        if it is None:
+            return
+        aktionen = self.baum_aktionen(it.data(0, Qt.ItemDataRole.UserRole))
+        if not aktionen:
+            return
+        m = QMenu(self)
+        for text, fn in aktionen:
+            m.addAction(text, fn)
+        m.exec(self.baum.viewport().mapToGlobal(pos))
+
+    def alles_gelesen(self, konto: int, ordner: int | None):
+        n = self.s.ordner_gelesen(konto, ordner)
+        self.status(f"{n} Mail{'' if n == 1 else 's'} als gelesen markiert." if n else "Keine ungelesenen Mails.")
+        self.auffrischen()
 
     def baum_geklickt(self, it, _spalte):
         d = it.data(0, Qt.ItemDataRole.UserRole)

@@ -244,6 +244,22 @@ class Speicher:
     def lesen_setzen(self, nid: int, gelesen: bool = True) -> bool:
         return self._schreiben_ohne_absturz("update nachrichten set gelesen=? where id=?", (int(gelesen), nid))
 
+    def ordner_gelesen(self, konto: int, ordner: int | None = None) -> int:
+        """Markiert alle ungelesenen Mails eines Ordners (ohne Ordner: des ganzen Kontos) als gelesen; gibt die Zahl zurück (0 auch, wenn gesperrt)."""
+        sql, arg = "update nachrichten set gelesen=1 where gelesen=0 and konto=?", [konto]
+        if ordner is not None:
+            sql, arg = sql + " and ordner=?", arg + [ordner]
+        try:
+            n = self.db.execute(sql, arg).rowcount
+            self.db.commit()
+            return max(n, 0)
+        except sqlite3.OperationalError:
+            try:
+                self.db.rollback()
+            except sqlite3.Error:
+                pass
+            return 0
+
     def markieren(self, nid: int, wert: bool) -> bool:
         return self._schreiben_ohne_absturz("update nachrichten set markiert=? where id=?", (int(wert), nid))
 

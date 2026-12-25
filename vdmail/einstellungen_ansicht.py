@@ -1,8 +1,10 @@
 """Einstellungsfenster wie bei Thunderbird: links die Rubriken, rechts die Seite. Konten und Signaturen kommen als fertige Seiten hinein."""
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QFontDatabase
-from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QListWidget, QPushButton, QSpinBox, QStackedWidget, QVBoxLayout,
+from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QSpinBox, QStackedWidget, QVBoxLayout,
                              QWidget)
+
+from .band import BLAU as _BLAU, ORANGE as _ORANGE, Band
 
 # Akzent = die Farbe der Hauptknöpfe und der Auswahl. Blau bleibt die zweite Markenfarbe, Türkis gibt es bewusst nicht.
 AKZENTE = {"orange": ("Orange", "#f5a623"), "blau": ("Blau", "#5aa0e6"), "gruen": ("Neongrün", "#39ff14")}
@@ -45,20 +47,19 @@ class EinstellungenDialog(QDialog):
         self.einst, self.anwenden = einst, anwenden
         self.setWindowTitle("Einstellungen")
         self.resize(900, 600)
-        wurzel = QHBoxLayout(self)
+        wurzel = QVBoxLayout(self)
         wurzel.setContentsMargins(0, 0, 0, 0)
         wurzel.setSpacing(0)
-        self.nav = QListWidget()
-        self.nav.setFixedWidth(190)
-        self.nav.setObjectName("einstnav")
+        self.band = Band(f'<span style="font-size:15px;font-weight:700;color:{_BLAU}">Visual Death</span> '
+                         f'<span style="font-size:15px;font-weight:700;color:{_ORANGE}">Einstellungen</span>', nur_reiter=True)
         self.stapel = QStackedWidget()
-        wurzel.addWidget(self.nav)
+        wurzel.addWidget(self.band)
         wurzel.addWidget(self.stapel, 1)
         self.namen: list[str] = []
         for name, w in list(seiten) + [("Design", self._design()), ("Schrift", self._schrift()), ("Allgemein", self._allgemein())]:
             self._seite(name, w)
-        self.nav.currentRowChanged.connect(self.stapel.setCurrentIndex)
-        self.nav.setCurrentRow(self.namen.index(start) if start in self.namen else 0)
+        self.band.reiter_gewaehlt.connect(self.stapel.setCurrentIndex)
+        self.band.waehlen(self.namen.index(start) if start in self.namen else 0)
 
     def _seite(self, name: str, w: QWidget):
         rahmen = QWidget()
@@ -68,7 +69,7 @@ class EinstellungenDialog(QDialog):
         lay.addWidget(titel)
         lay.addWidget(w, 1)
         self.stapel.addWidget(rahmen)
-        self.nav.addItem(name)
+        self.band.reiter(name)
         self.namen.append(name)
 
     def _aktuell(self) -> dict:

@@ -176,6 +176,56 @@ class Fenster(unittest.TestCase):
         self.assertEqual(self.f.auto.interval(), 600_000)
         self.assertTrue(self.f.hell)
 
+    def test_ordnerbaum_rechtsklick_bietet_je_knoten_passende_aktionen(self):
+        konto = self.f.baum_aktionen(("kopf", 1))
+        self.assertIn("abrufen", konto[0][0])
+        self.assertTrue(any("Kontoeinstellungen" in t for t, _ in konto))
+        ordner = self.f.baum_aktionen((1, 7))
+        self.assertTrue(any("des Ordners als gelesen" in t for t, _ in ordner))
+        self.assertFalse(any("Kontoeinstellungen" in t for t, _ in ordner))
+        self.assertEqual(len(self.f.baum_aktionen((1, "still"))), 1)        # nur Abrufen
+        self.assertEqual(self.f.baum_aktionen(None), [])
+
+    def test_ordner_gelesen_markiert_nur_den_gewaehlten_ordner(self):
+        s = self.f.s
+        z = s.db.execute("select konto, ordner, count(*) as n from nachrichten where gelesen=0 group by konto, ordner").fetchall()
+        self.assertTrue(z, "die Beispieldaten brauchen ungelesene Mails")
+        konto, ordner, n = z[0]["konto"], z[0]["ordner"], z[0]["n"]
+        sonst = "select count(*) from nachrichten where gelesen=0 and not (konto=? and ordner=?)"
+        vorher = s.db.execute(sonst, (konto, ordner)).fetchone()[0]
+        self.assertEqual(s.ordner_gelesen(konto, ordner), n)
+        self.assertEqual(s.db.execute(sonst, (konto, ordner)).fetchone()[0], vorher)
+        self.assertEqual(s.ordner_gelesen(konto, ordner), 0)
+        s.ordner_gelesen(konto)                                              # ohne Ordner: das ganze Konto
+        self.assertEqual(s.db.execute("select count(*) from nachrichten where gelesen=0 and konto=?", (konto,)).fetchone()[0], 0)
+
+    def test_adressbuch_und_kalender_haben_ein_menueband(self):
+        self.f.adressbuch_zeigen()
+        ab = self.f.adressbuch
+        self.assertEqual(list(ab.band.reiter_knoepfe), ["Start"])
+        for k in (ab.b_neu, ab.b_speichern, ab.b_loeschen, ab.b_mail, ab.b_aus_mails, ab.b_vcard):
+            self.assertIsNotNone(k)
+        self.f.kalender_zeigen()
+        pl = self.f.planung
+        self.assertEqual(list(pl.band.reiter_knoepfe), ["Start", "Ansicht"])
+        pl.zeigen(1)                                                         # Monat: Zeitraum-Knöpfe aus, Zoom aus
+        self.assertFalse(pl.b_heute.isEnabled())
+        self.assertFalse(pl.b_zoom_ein.isEnabled())
+        pl.zeigen(2)                                                         # Projekte: Aufgabe an, Projektwahl sichtbar
+        self.assertTrue(pl.b_aufgabe.isEnabled())
+        self.assertFalse(pl.wahl.isHidden())
+        pl.zeigen(0)
+        self.assertTrue(pl.b_heute.isEnabled())
+        self.assertTrue(pl.wahl.isHidden())
+
+    def test_einstellungen_haben_reiter_statt_liste(self):
+        e = QSettings("visual-death", "mail")
+        d = einstellungen_ansicht.EinstellungenDialog(self.f, e, self.f.aussehen_anwenden, [], "Schrift")
+        self.assertEqual(list(d.band.reiter_knoepfe), ["Design", "Schrift", "Allgemein"])
+        self.assertEqual(d.stapel.currentIndex(), 1)
+        d.band.waehlen(2)
+        self.assertEqual(d.stapel.currentIndex(), 2)
+
     def test_einstellungen_speichern_und_lesen(self):
         e = QSettings("visual-death", "mail")
         d = einstellungen_ansicht.EinstellungenDialog(self.f, e, self.f.aussehen_anwenden, [], None)

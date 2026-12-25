@@ -1,2 +1,2 @@
 """Visual Death Mail – nativer Mail-Client der Visual-Death-Familie. Kein Web, alles lokal."""
-VERSION = "0.16.2"
+VERSION = "0.17.0"

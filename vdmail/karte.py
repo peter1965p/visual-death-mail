@@ -8,6 +8,7 @@ from PyQt6.QtWidgets import (QButtonGroup, QComboBox, QDialog, QGraphicsItem, QG
                              QWidget, QFormLayout, QDateEdit, QCheckBox)
 
 from . import kalender, kalender_ansicht
+from .band import Band, BandKnopf
 from .kalender import STATUS
 
 BLAU, ORANGE, GRUEN, ROT = "#5aa0e6", "#f5a623", "#3dcc8e", "#f2726a"
@@ -466,53 +467,39 @@ class Planung(QWidget):
         self.setObjectName("planung")
         self.s = speicher
         self.setStyleSheet(f"""QWidget#planung {{ background: {GRUND}; }} QLabel {{ color: {TEXT}; }}
-            QPushButton {{ background: {FLAECHE}; color: {TEXT}; border: 1px solid {RAND}; border-radius: 8px; padding: 7px 14px; }}
-            QPushButton:checked {{ border-color: {BLAU}; color: {BLAU}; }} QPushButton#voll {{ background: {ORANGE}; color: #16181d; font-weight: 600; }}
-            QComboBox {{ background: {FLAECHE}; color: {TEXT}; border: 1px solid {RAND}; border-radius: 8px; padding: 6px 10px; min-width: 200px; }}""")
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(20, 14, 20, 12)
-        oben = QHBoxLayout()
-        mails = QPushButton("←  Mails")
-        mails.clicked.connect(lambda _=False: zurueck())
-        oben.addWidget(mails)
+            QWidget#planungskoerper QPushButton {{ background: {FLAECHE}; color: {TEXT}; border: 1px solid {RAND}; border-radius: 8px; padding: 7px 14px; }}
+            QWidget#planungskoerper QPushButton:checked {{ border-color: {BLAU}; color: {BLAU}; }}
+            QWidget#planungskoerper QPushButton#voll {{ background: {ORANGE}; color: #16181d; font-weight: 600; }}
+            QWidget#planungskoerper QComboBox {{ background: {FLAECHE}; color: {TEXT}; border: 1px solid {RAND}; border-radius: 8px; padding: 6px 10px; min-width: 200px; }}""")
+        aussen = QVBoxLayout(self)
+        aussen.setContentsMargins(0, 0, 0, 0)
+        aussen.setSpacing(0)
+        self.band = Band(f'<span style="font-size:15px;font-weight:700;color:{BLAU}">Visual Death</span> '
+                         f'<span style="font-size:15px;font-weight:700;color:{ORANGE}">Kalender</span>')
+        aussen.addWidget(self.band)
+        koerper = QWidget()
+        koerper.setObjectName("planungskoerper")
+        aussen.addWidget(koerper, 1)
+        lay = QVBoxLayout(koerper)
+        lay.setContentsMargins(20, 12, 20, 12)
+        zeile = QHBoxLayout()
         self.titel = QLabel()
         self.titel.setStyleSheet("font-size: 20px; font-weight: 700;")
-        oben.addSpacing(14)
-        oben.addWidget(self.titel)
-        oben.addStretch()
-        self.sync = QPushButton("⟳  Google abgleichen")
-        self.sync.clicked.connect(lambda _=False: self.abgleich())
-        oben.addWidget(self.sync)
-        oben.addSpacing(16)
-        self.gruppe = QButtonGroup(self)
-        for i, name in enumerate(("Woche", "Monat", "Projekte")):
-            b = QPushButton(name)
-            b.setCheckable(True)
-            self.gruppe.addButton(b, i)
-            oben.addWidget(b)
-        self.gruppe.idClicked.connect(self.zeigen)
-        lay.addLayout(oben)
+        zeile.addWidget(self.titel)
+        zeile.addStretch()
+        self.wahl = QComboBox()
+        self.wahl.currentIndexChanged.connect(self.projekt_gewaehlt)
+        zeile.addWidget(self.wahl)
+        lay.addLayout(zeile)
         self.hinweis = QLabel()
         self.hinweis.setStyleSheet(f"color: {GRAU};")
         lay.addWidget(self.hinweis)
 
-        self.leiste = QStackedWidget()
-        self.leiste.setFixedHeight(44)
         self.woche = Woche(speicher.termine, self.geaendert)
         self.monat = kalender_ansicht.Kalender(None, speicher.termine)
         self.monat.setWindowFlags(Qt.WindowType.Widget)
         self.plan = Projektplan(speicher.planer, self.laden)
         self.monat.nach_aenderung = lambda: QTimer.singleShot(0, self.abgleich)
-        w1 = self._knoepfe((("＋ Termin", self.woche.neu, True), ("‹", lambda: self.woche.blaettern(-1), False),
-                            ("Heute", lambda: self.woche.blaettern(0), False), ("›", lambda: self.woche.blaettern(1), False)), self.woche)
-        w3 = self._knoepfe((("＋ Aufgabe", self.neue_aufgabe, True), ("＋ Projekt", self.neues_projekt, False),
-                            ("Projekt löschen", self.projekt_weg, False)), self.plan)
-        self.wahl = QComboBox()
-        self.wahl.currentIndexChanged.connect(self.projekt_gewaehlt)
-        w3.layout().insertWidget(0, self.wahl)
-        for w in (w1, QWidget(), w3):
-            self.leiste.addWidget(w)
-        lay.addWidget(self.leiste)
         self.stapel = QStackedWidget()
         for w in (self.woche, self.monat, self.plan):
             self.stapel.addWidget(w)
@@ -520,30 +507,57 @@ class Planung(QWidget):
         legende = QLabel(f'<span style="color:{GRUEN}">● läuft / kann los</span> &nbsp; <span style="color:{ORANGE}">● wartet</span> &nbsp; '
                          f'<span style="color:{ROT}">● überfällig</span> &nbsp; <span style="color:{BLAU}">— Verbindung</span>')
         lay.addWidget(legende)
+
+        # Menüband: Start (Neu, Projekt, Google) und Ansicht (Woche/Monat/Projekte, Zeitraum, Zoom)
+        def knopf(symbol, text, fn, klein=False, farbe="#e7e8ec", tipp="", umschaltbar=False):
+            k = BandKnopf(symbol, text, klein=klein, farbe=farbe, tipp=tipp, umschaltbar=umschaltbar)
+            k.clicked.connect(lambda _=False, f=fn: f())
+            return k
+        self.b_mails = knopf("←", "Mails", zurueck, tipp="Zurück zu den Mails")
+        self.b_termin = knopf("＋", "Neuer\nTermin", self.woche.neu, farbe=ORANGE, tipp="Termin in der Wochenansicht anlegen")
+        self.b_aufgabe = knopf("☑", "Neue\nAufgabe", self.neue_aufgabe, tipp="Aufgabe im gewählten Projekt anlegen")
+        self.b_projekt = knopf("▦", "Neues\nProjekt", self.neues_projekt)
+        self.b_projekt_weg = knopf("🗑", "Projekt\nlöschen", self.projekt_weg, tipp="Das gewählte Projekt mit allen Aufgaben löschen")
+        self.sync = knopf("⟳", "Google\nabgleichen", self.abgleich, farbe=BLAU, tipp="Termine mit Google Kalender abgleichen")
+        start = self.band.reiter("Start")
+        self.band.gruppe(start, "Zurück", self.b_mails)
+        self.band.gruppe(start, "Neu", self.b_termin, self.b_aufgabe, self.b_projekt)
+        self.band.gruppe(start, "Projekt", self.b_projekt_weg)
+        self.band.gruppe(start, "Google", self.sync)
+        start.addStretch(1)
+        ansicht = self.band.reiter("Ansicht")
+        self.gruppe = QButtonGroup(self)
+        self.gruppe.setExclusive(True)
+        ansichten = []
+        for i, (symbol, name) in enumerate((("▥", "Woche"), ("▦", "Monat"), ("◫", "Projekte"))):
+            k = BandKnopf(symbol, name, umschaltbar=True)
+            self.gruppe.addButton(k, i)
+            ansichten.append(k)
+        self.gruppe.idClicked.connect(self.zeigen)
+        self.band.gruppe(ansicht, "Ansicht", *ansichten)
+        self.b_zurueck = knopf("‹", "Zurück", lambda: self.woche.blaettern(-1), klein=True)
+        self.b_heute = knopf("●", "Heute", lambda: self.woche.blaettern(0), klein=True)
+        self.b_weiter = knopf("›", "Weiter", lambda: self.woche.blaettern(1), klein=True)
+        self.band.gruppe(ansicht, "Zeitraum", [self.b_zurueck, self.b_heute, self.b_weiter])
+        self.b_zoom_aus = knopf("−", "Verkleinern", lambda: self.stapel.currentWidget().zoomen(1 / 1.2), klein=True)
+        self.b_zoom_ein = knopf("+", "Vergrößern", lambda: self.stapel.currentWidget().zoomen(1.2), klein=True)
+        self.b_anpassen = knopf("⤢", "Anpassen", lambda: self.stapel.currentWidget().anpassen(), klein=True)
+        self.band.gruppe(ansicht, "Zoom", [self.b_zoom_aus, self.b_zoom_ein, self.b_anpassen])
+        ansicht.addStretch(1)
         self.gruppe.button(0).setChecked(True)
         self.zeigen(0)
-
-    def _knoepfe(self, eintraege, flaeche):
-        w = QWidget()
-        h = QHBoxLayout(w)
-        h.setContentsMargins(0, 2, 0, 2)
-        for name, ziel, voll in eintraege:
-            b = QPushButton(name)
-            if voll:
-                b.setObjectName("voll")
-            b.clicked.connect(lambda _=False, z=ziel: z())
-            h.addWidget(b)
-        h.addStretch()
-        for name, ziel in (("−", lambda: flaeche.zoomen(1 / 1.2)), ("+", lambda: flaeche.zoomen(1.2)), ("Anpassen", flaeche.anpassen)):
-            b = QPushButton(name)
-            b.clicked.connect(lambda _=False, z=ziel: z())
-            h.addWidget(b)
-        return w
 
     def zeigen(self, nr):
         self.gruppe.button(nr).setChecked(True)
         self.stapel.setCurrentIndex(nr)
-        self.leiste.setCurrentIndex(nr)
+        self.wahl.setVisible(nr == 2)
+        for k in (self.b_zurueck, self.b_heute, self.b_weiter):
+            k.setEnabled(nr == 0)
+        for k in (self.b_zoom_aus, self.b_zoom_ein, self.b_anpassen):
+            k.setEnabled(nr != 1)
+        self.b_termin.setEnabled(nr == 0)
+        self.b_aufgabe.setEnabled(nr == 2)
+        self.b_projekt_weg.setEnabled(nr == 2)
         self.titel.setText(("Wochenplan", "Kalender", "Projektplan")[nr])
         self.hinweis.setText(("Karte auf einen anderen Tag ziehen = verschieben · Doppelklick = bearbeiten · Mausrad = Zoom",
                               "Doppelklick auf einen Tag = neuer Termin",

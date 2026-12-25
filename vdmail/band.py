@@ -2,7 +2,7 @@
 
 Die Knöpfe zeigen ein Symbol (Schriftzeichen oder Emoji) und einen Namen. `setText("🛡  Vertrauen")` setzt beides auf einmal,
 damit der Code der Oberfläche seine Beschriftungen wie bisher ändern kann."""
-from PyQt6.QtCore import QSize, Qt
+from PyQt6.QtCore import QSize, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QIcon, QImage, QPainter, QPixmap
 from PyQt6.QtWidgets import QButtonGroup, QFrame, QHBoxLayout, QLabel, QPushButton, QStackedWidget, QToolButton, QVBoxLayout, QWidget
 
@@ -92,9 +92,11 @@ class BandKnopf(QToolButton):
 
 
 class Band(QFrame):
-    """Kopfzeile mit Titel und Reitern; darunter die Gruppen des gewählten Reiters."""
+    """Kopfzeile mit Titel und Reitern; darunter die Gruppen des gewählten Reiters.
+    Mit `nur_reiter=True` gibt es nur die Kopfzeile (z. B. für die Einstellungen, wo die Reiter die Seiten umschalten)."""
+    reiter_gewaehlt = pyqtSignal(int)
 
-    def __init__(self, titel_html: str):
+    def __init__(self, titel_html: str, nur_reiter: bool = False):
         super().__init__()
         self.setObjectName("band")
         v = QVBoxLayout(self)
@@ -112,6 +114,7 @@ class Band(QFrame):
         v.addWidget(kopf)
         self.seiten = QStackedWidget()
         v.addWidget(self.seiten)
+        self.seiten.setVisible(not nur_reiter)
         self.gruppe_reiter = QButtonGroup(self)
         self.gruppe_reiter.setExclusive(True)
         self.reiter_knoepfe: dict[str, QPushButton] = {}
@@ -140,6 +143,7 @@ class Band(QFrame):
         self.seiten.setCurrentIndex(index)
         for i, k in enumerate(self.reiter_knoepfe.values()):
             k.setChecked(i == index)
+        self.reiter_gewaehlt.emit(index)
 
     def gruppe(self, lay: QHBoxLayout, name: str, *teile):
         """Eine Gruppe mit Namen darunter. Jedes Teil ist ein Knopf (steht allein) oder eine Liste von Knöpfen (stehen übereinander)."""
