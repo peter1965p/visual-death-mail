@@ -46,7 +46,7 @@ class HtmlZuText(HTMLParser):
                 sichtbar = re.sub(r"\s+", " ", "".join(self.teile[self._ab:])).strip()
                 if not sichtbar:
                     self.teile[self._ab:] = [h]                      # Link nur aus einem Bild: die Adresse selbst
-                elif not re.search(r"https?://|www\.", sichtbar):
+                elif not re.search(r"https?://|www\.", sichtbar) or _anderes_ziel(sichtbar, h):
                     # „[Text](Adresse)“: die Anzeige macht daraus einen anklickbaren Text ohne die lange Adresse dahinter
                     self.teile[self._ab:] = [f"[{sichtbar.replace('[', '(').replace(']', ')')}]({h.replace(' ', '%20').replace(')', '%29')})"]
             self._href = None
@@ -62,6 +62,13 @@ class HtmlZuText(HTMLParser):
         t = re.sub(r"[ \t]+\n", "\n", t)
         t = re.sub(r"\n[ \t]+", "\n", t)
         return re.sub(r"\n{3,}", "\n\n", t).strip()
+
+
+def _anderes_ziel(sichtbar: str, ziel: str) -> bool:
+    """Zeigt der Linktext eine andere Domain als die, zu der er führt? Dann das Ziel behalten, damit der Betrugsfilter es sieht."""
+    from .betrug import _domain
+    s = re.search(r"(?:https?://|www\.)([\w.-]+\.\w{2,})", sichtbar)
+    return bool(s) and _domain(s.group(1)) != _domain(ziel)
 
 
 MD_LINK = re.compile(r"\[([^\[\]\n]{1,200})\]\((https?://[^)\s]+)\)")

@@ -189,6 +189,10 @@ class EinstellungenDialog(QDialog):
         self.leer_aus.setChecked(str(self.einst.value("ordner_leer_aus", "1")) == "1")
         self.leer_aus.toggled.connect(lambda v: self._setzen(ordner_leer_aus="1" if v else "0"))
         kl.addWidget(self.leer_aus)
+        self.betrug = QCheckBox("Eindeutige Betrugsmails beim Abruf in den Spam verschieben")
+        self.betrug.setChecked(str(self.einst.value("betrug_schieben", "1")) == "1")
+        self.betrug.toggled.connect(lambda v: self._setzen(betrug_schieben="1" if v else "0"))
+        kl.addWidget(self.betrug)
         lay.addWidget(k)
         lay.addStretch()
         return w

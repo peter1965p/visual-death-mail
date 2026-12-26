@@ -5,6 +5,10 @@ die Volltextsuche (FTS5) braucht kein Netz und antwortet in Millisekunden.
 
 ![Posteingang mit Leser](docs/mail.png)
 
+## Neu in 0.18
+
+- **Betrugsfilter:** erkennt Lock- und Phishing-Mails an der Machart (Name passt nicht zur Adresse, nicht an dich, kaputte Serienvorlage, falsches Linkziel, Druck, gefährlicher Anhang), lernt aus deinem Spam-Ordner und warnt mit Begründung. Eindeutige, frische Mails von Unbekannten wandern beim Abruf in den Spam (abschaltbar unter Einstellungen → Allgemein). Alles lokal.
+
 ## Was es heute kann (Version 0.15)
 
 - **Aufgeräumte Ordner:** leere Doppel von Entwürfe, Gesendet, Spam und Papierkorb (Gmail-Altlasten) werden nicht angezeigt; Ordner mit Mails bleiben, auf dem Server ändert sich nichts. Schalter unter Einstellungen → Allgemein.

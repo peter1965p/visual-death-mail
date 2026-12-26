@@ -17,7 +17,7 @@ from PyQt6.QtWidgets import (QSystemTrayIcon, QApplication, QComboBox, QDialog, 
 import json
 
 from .band import Band, BandKnopf, avatar_bild, avatar_daten
-from . import VERSION, adressbuch_ansicht, einstellungen_ansicht, leiste as seitenleiste, autokonfig, signatur, ablage, abruf, aufruf, bilder, einladung, gkalender, google, kalender, kalender_ansicht, karte, ki, mailleser, schluessel, thunderbird, todespost, update_ui
+from . import betrug, VERSION, adressbuch_ansicht, einstellungen_ansicht, leiste as seitenleiste, autokonfig, signatur, ablage, abruf, aufruf, bilder, einladung, gkalender, google, kalender, kalender_ansicht, karte, ki, mailleser, schluessel, thunderbird, todespost, update_ui
 
 BLAU, ORANGE, GRUEN = "#5aa0e6", "#f5a623", "#39ff14"  # Grün nur für „NEU“
 ICON = Path(__file__).parent / "assets" / "vdmail.svg"
@@ -866,9 +866,10 @@ class AbrufThread(QThread):
     neues = pyqtSignal()
     fertig = pyqtSignal(int, str)
 
-    def __init__(self, pfad, konto_ids):
+    def __init__(self, pfad, konto_ids, betrug_schieben=False):
         super().__init__()
-        self.pfad, self.ids = pfad, list(konto_ids)
+        self.pfad, self.ids, self.betrug_schieben = pfad, list(konto_ids), betrug_schieben
+        self.verschoben = 0
 
     @_aufraeumen
     def run(self):
@@ -892,8 +893,14 @@ class AbrufThread(QThread):
             for name in abruf.ordner_reihenfolge(abruf.ordner_namen(imap)):
                 self.stand.emit(f"Abruf {k['adresse']}: {abruf.utf7_dekodieren(name)} …")
                 oid = s.ordner_id(k["id"], name)
+                vorher = s.hoechste_uid(oid)
                 neu += abruf.neue_holen(imap, s, k["id"], name, oid, fortschritt=lambda n, v, a=k["adresse"], o=name:
                                         (self.stand.emit(f"Abruf {a}: {abruf.utf7_dekodieren(o)} {n} von {v}"), self.neues.emit()))
+                if self.betrug_schieben and name.upper() == "INBOX":
+                    try:
+                        self.verschoben += betrug.aussortieren(imap, s, k["id"], name, oid, vorher, abruf.verschieben)
+                    except Exception:  # noqa: BLE001 – der Filter darf den Abruf nie abbrechen
+                        pass
                 self.neues.emit()
         finally:
             s.fertig()   # nichts offen lassen, bevor wir wieder aufs Netz warten
@@ -1518,6 +1525,7 @@ class Hauptfenster(QMainWindow):
         self._zu = set()     # eingeklappte Konten
         self.modell = ListenModell()
         self.ki_text = ""
+        self._bayes = None      # Betrugsfilter lernt beim ersten Lesen aus dem Spam-Ordner
         self.kopf_html = ""
         self.html_id = None
         self.letzte = None
@@ -2129,6 +2137,7 @@ class Hauptfenster(QMainWindow):
         if n["tracker"]:
             warn = ('<div style="margin:12px 22px 0 22px;padding:8px 14px;background:#3f2a12;border-radius:8px;color:#f5a623">'
                     '🛡 Dieser Absender wollte mit einem Tracking-Pixel prüfen, ob du die Mail öffnest. Es wurde nichts geladen.</div>')
+        warn += self._betrugswarnung(n)
         anh = ""
         echte = [(i, a) for i, a in enumerate((n["anhaenge"] or "").split("\n")) if a and not a.startswith(mailleser.INLINE)]   # Logos und Banner im Text sind keine Anhänge
         if echte:
@@ -2149,6 +2158,19 @@ class Hauptfenster(QMainWindow):
         self.ordner_titel_aktualisieren()
         if not self.demo and (vertraut or (self.bilder_auto and n["hat_html"] != 0)):   # HTML-Mails zeigen ihre Bilder gleich; Tracking-Pixel bleiben blockiert
             QTimer.singleShot(250, lambda nid=n["id"]: self._auto_bilder(nid))   # erst wenn man bei der Mail bleibt (nicht beim Durchblättern)
+
+    def _betrugswarnung(self, n) -> str:
+        try:
+            if self._bayes is None:
+                self._bayes = betrug.lernen(self.s.db)
+            punkte, _, gruende = betrug.urteil(n, betrug.eigene_adressen(self.s.db), self._bayes)
+        except Exception:  # noqa: BLE001 – ohne Warnung lesen ist besser als gar nicht
+            return ""
+        if punkte < betrug.WARNEN or self.s.ist_vertraut(n["von_adresse"]):
+            return ""
+        liste = "".join(f"<br>• {html.escape(g)}" for g in gruende[:5])
+        return ('<div style="margin:12px 22px 0 22px;padding:10px 14px;background:#3f1518;border-radius:8px;color:#ff8b8f">'
+                f'<b>⚠ Sieht nach Betrug aus.</b> Nichts anklicken, keinen Anhang öffnen.{liste}</div>')
 
     def _auto_bilder(self, nid):
         z = self.aktuelle()
@@ -2383,7 +2405,7 @@ class Hauptfenster(QMainWindow):
         if self.demo or not ids or (self.abruf_thread and self.abruf_thread.isRunning()):
             return
         self.vor_abruf = todespost.hoechste_id(self.s.db)
-        self.abruf_thread = AbrufThread(self.pfad, ids)
+        self.abruf_thread = AbrufThread(self.pfad, ids, self.einst.value("betrug_schieben", "1") == "1")
         self.abruf_thread.stand.connect(self.status)
         self.abruf_thread.neues.connect(self.auffrischen_planen)
         self.abruf_thread.fertig.connect(self.abruf_fertig)
@@ -2395,6 +2417,9 @@ class Hauptfenster(QMainWindow):
             return self.status(f"Abruf fehlgeschlagen: {fehler}")
         self.status((f"Abruf fertig: {neu} neue Mails" if neu else "Abruf fertig: nichts Neues") + (f" · Probleme: {fehler}" if fehler else ""))
         self.auffrischen()
+        weg = self.abruf_thread.verschoben if self.abruf_thread else 0
+        if weg:
+            self.status(f"🛡 {weg} Betrugsmail{'s' if weg > 1 else ''} in den Spam verschoben" + (f" · Probleme: {fehler}" if fehler else ""))
         if neu and self.einst.value("todespost", "1") == "1" and todespost.anlass(self.s.db, self.vor_abruf):
             todespost.spielen()
         if not (self.nachlade_thread and self.nachlade_thread.isRunning()):
