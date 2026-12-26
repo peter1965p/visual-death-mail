@@ -7,7 +7,7 @@ die Volltextsuche (FTS5) braucht kein Netz und antwortet in Millisekunden.
 
 ## Neu in 0.18
 
-- **Betrugsfilter:** erkennt Lock- und Phishing-Mails an der Machart (Name passt nicht zur Adresse, nicht an dich, kaputte Serienvorlage, falsches Linkziel, Druck, gefährlicher Anhang), lernt aus deinem Spam-Ordner und warnt mit Begründung. Eindeutige, frische Mails von Unbekannten wandern beim Abruf in den Spam (abschaltbar unter Einstellungen → Allgemein). Alles lokal.
+- **Betrugsfilter:** erkennt Lock- und Phishing-Mails an der Machart (Name passt nicht zur Adresse, nicht an dich, kaputte Serienvorlage, falsches Linkziel, Druck, gefährlicher Anhang), lernt aus deinem Spam-Ordner und warnt mit Begründung. Eindeutige Mails von Unbekannten wandern beim Abruf in den Spam (beim ersten Mal der ganze Posteingang) (abschaltbar unter Einstellungen → Allgemein). Alles lokal.
 
 ## Was es heute kann (Version 0.15)
 

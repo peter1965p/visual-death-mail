@@ -41,7 +41,7 @@ class Betrug(unittest.TestCase):
         self.assertIn("boese.example", text)
         self.assertTrue(any("boese.example" in g for g in betrug.urteil(mail(text=text), ICH)[2]))
 
-    def test_aussortieren_nur_frische_und_unbekannte(self):
+    def test_aussortieren_erst_alles_dann_neues_und_nie_bekannte(self):
         with tempfile.TemporaryDirectory() as d:
             s = Speicher(Path(d) / "m.db")
             k = s.konto_anlegen("Ich", "peter@example.org")
@@ -54,7 +54,11 @@ class Betrug(unittest.TestCase):
             s.speichern(k, sent, 4, dict(basis, msgid="d", an="freund@example.net"))
             geschoben = []
             n = betrug.aussortieren(None, s, k, "INBOX", inbox, 0, lambda imap, quelle, uid, ziel: geschoben.append((uid, ziel)))
-            self.assertEqual((n, geschoben), (1, [(1, "Spam")]))
+            self.assertEqual((n, sorted(geschoben)), (2, [(1, "Spam"), (2, "Spam")]))      # auch die alte
+            s.speichern(k, inbox, 9, dict(basis, msgid="e"))
+            geschoben.clear()
+            n = betrug.aussortieren(None, s, k, "INBOX", inbox, 9, lambda imap, quelle, uid, ziel: geschoben.append(uid))
+            self.assertEqual((n, geschoben), (0, []))      # danach nur noch, was nach ab_uid kommt
             s.schliessen()
 
 

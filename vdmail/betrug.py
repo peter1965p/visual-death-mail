@@ -3,7 +3,6 @@
 Merkmale geben Punkte; dazu lernt ein kleiner Bayes-Filter aus dem eigenen Spam-Ordner."""
 import math
 import re
-import time
 from collections import Counter
 from urllib.parse import urlsplit
 
@@ -135,20 +134,36 @@ def urteil(m, eigene: set[str], bayes: Bayes | None = None) -> tuple[int, int, l
     return gesamt, fest, gruende
 
 
-def aussortieren(imap, speicher, konto: int, ordner_name: str, ordner: int, ab_uid: int, verschieben, jetzt: float | None = None) -> int:
-    """Neu abgeholte, frische Mails mit eindeutigen Merkmalen auf dem Server in den Spam-Ordner schieben (dort wiederherstellbar).
-    Ältere Mails, Bekannte und Vertraute bleiben unangetastet."""
+REGELSTAND = 1      # hochzählen, wenn die Merkmale schärfer werden: dann wird der Posteingang einmal ganz neu durchgesehen
+
+
+def aussortieren(imap, speicher, konto: int, ordner_name: str, ordner: int, ab_uid: int, verschieben) -> int:
+    """Mails mit eindeutigen Merkmalen auf dem Server in den Spam-Ordner schieben (dort wiederherstellbar).
+    Beim ersten Mal (je Regelstand) den ganzen Ordner, danach nur Neues. Bekannte und Vertraute bleiben unangetastet."""
     ziel = speicher.ziel_ordner(konto, "spam")
     if not ziel or ziel[0] == ordner_name:
         return 0
-    eigene = eigene_adressen(speicher.db)
-    frisch = int(jetzt or time.time()) - 3 * 86400
-    weg = 0
-    for m in speicher.db.execute("select * from nachrichten where ordner=? and uid>? and datum>=?", (ordner, ab_uid, frisch)).fetchall():
-        if urteil(m, eigene)[1] < VERSCHIEBEN or speicher.ist_vertraut(m["von_adresse"]) or bekannt(speicher.db, m["von_adresse"]):
+    db = speicher.db
+    db.execute("create table if not exists betrug_stand(ordner integer primary key, regelstand integer)")
+    stand = db.execute("select regelstand from betrug_stand where ordner=?", (ordner,)).fetchone()
+    if not stand or stand[0] != REGELSTAND:
+        ab_uid = 0
+    eigene = eigene_adressen(db)
+    treffer = [(m["id"], m["uid"], m["von_adresse"]) for m in db.execute("select * from nachrichten where ordner=? and uid>?", (ordner, ab_uid))
+               if urteil(m, eigene)[1] >= VERSCHIEBEN]
+    weg, offen = 0, False
+    for nid, uid, adresse in treffer:
+        if speicher.ist_vertraut(adresse) or bekannt(db, adresse):
             continue
-        verschieben(imap, ordner_name, m["uid"], ziel[0])
-        speicher.nachricht_entfernen(m["id"])
+        try:
+            verschieben(imap, ordner_name, uid, ziel[0])
+        except Exception:  # noqa: BLE001 – eine widerspenstige Mail hält die anderen nicht auf
+            offen = True
+            continue
+        speicher.nachricht_entfernen(nid)
         speicher.fertig()
         weg += 1
+    if not offen:      # sonst beim nächsten Abruf noch einmal ganz durchsehen
+        db.execute("insert or replace into betrug_stand(ordner, regelstand) values (?,?)", (ordner, REGELSTAND))
+    speicher.fertig()
     return weg
