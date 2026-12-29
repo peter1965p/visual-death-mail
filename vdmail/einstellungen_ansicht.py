@@ -206,8 +206,8 @@ class EinstellungenDialog(QDialog):
         standard.clicked.connect(lambda: self._ton_setzen(""))
         anhoeren = QPushButton("Anhören")
         anhoeren.clicked.connect(lambda: todespost.spielen(str(self.einst.value("eigener_ton", ""))))
-        for w in (waehlen, anhoeren, standard):
-            zeile.addWidget(w)
+        for knopf in (waehlen, anhoeren, standard):
+            zeile.addWidget(knopf)
         zeile.addWidget(self.ton_name, 1)
         kl.addLayout(zeile)
         self._ton_zeigen()
