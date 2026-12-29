@@ -2422,7 +2422,7 @@ class Hauptfenster(QMainWindow):
         if weg:
             self.status(f"🛡 {weg} Betrugsmail{'s' if weg > 1 else ''} in den Spam verschoben" + (f" · Probleme: {fehler}" if fehler else ""))
         if neu and self.einst.value("todespost", "1") == "1" and todespost.anlass(self.s.db, self.vor_abruf):
-            todespost.spielen()
+            todespost.spielen(str(self.einst.value("eigener_ton", "")))
         if not (self.nachlade_thread and self.nachlade_thread.isRunning()):
             self.nachlade_thread = NachladeThread(self.pfad)
             self.nachlade_thread.stand.connect(self.status)

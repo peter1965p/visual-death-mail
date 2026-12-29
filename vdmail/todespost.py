@@ -40,8 +40,13 @@ def anlass(db, nach_id: int, jetzt=None) -> bool:
     return any(not stumm(betreff, text) for betreff, text in zeilen)
 
 
-def spielen() -> None:
+def ton_datei(eigener: str = "") -> Path:
+    """Der selbst gewählte Ton, solange die Datei noch da ist; sonst der mitgelieferte."""
+    return Path(eigener) if eigener and Path(eigener).is_file() else TON
+
+
+def spielen(eigener: str = "") -> None:
     for programm in ("pw-play", "paplay", "aplay"):
         if shutil.which(programm):
-            subprocess.Popen([programm, str(TON)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.Popen([programm, str(ton_datei(eigener))], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return

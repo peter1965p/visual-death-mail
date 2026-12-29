@@ -49,7 +49,7 @@ class Ablage(QObject):
         ton = menue.addAction("Todespost-Ton")
         ton.setCheckable(True)
         ton.setChecked(self.f.einst.value("todespost", "1") == "1")
-        ton.toggled.connect(lambda an: (self.f.einst.setValue("todespost", "1" if an else "0"), an and todespost.spielen()))
+        ton.toggled.connect(lambda an: (self.f.einst.setValue("todespost", "1" if an else "0"), an and todespost.spielen(str(self.f.einst.value("eigener_ton", "")))))
         menue.insertAction(menue.actions()[-3], ton)
         vor = menue.actions()[-2]  # vor der Trennlinie über „Beenden“
         suche = QAction("Nach Updates suchen", menue)

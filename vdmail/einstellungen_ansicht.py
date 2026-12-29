@@ -1,9 +1,12 @@
 """Einstellungsfenster wie bei Thunderbird: links die Rubriken, rechts die Seite. Konten und Signaturen kommen als fertige Seiten hinein."""
+from pathlib import Path
+
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QFontDatabase
-from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QSpinBox, QStackedWidget, QVBoxLayout,
+from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QSpinBox, QStackedWidget, QVBoxLayout,
                              QWidget)
 
+from . import todespost
 from .band import BLAU as _BLAU, ORANGE as _ORANGE, Band
 
 # Akzent = die Farbe der Hauptknöpfe und der Auswahl. Blau bleibt die zweite Markenfarbe, Türkis gibt es bewusst nicht.
@@ -161,6 +164,20 @@ class EinstellungenDialog(QDialog):
         lay.addStretch()
         return w
 
+    def _ton_zeigen(self):
+        eigener = str(self.einst.value("eigener_ton", ""))
+        datei = todespost.ton_datei(eigener)
+        self.ton_name.setText("Ton: " + ("Gruftstimme" if datei == todespost.TON else datei.name))
+
+    def _ton_setzen(self, pfad: str):
+        self.einst.setValue("eigener_ton", pfad)
+        self._ton_zeigen()
+
+    def _ton_waehlen(self):
+        pfad, _ = QFileDialog.getOpenFileName(self, "Ton für neue Post", str(Path.home()), "Ton (*.wav *.ogg *.oga *.flac *.mp3)")
+        if pfad:
+            self._ton_setzen(pfad)
+
     def _schrift_zuruecksetzen(self):
         self.schriftart.setCurrentText(STANDARD_SCHRIFT)
         self.groesse.setValue(STANDARD_GROESSE)
@@ -181,6 +198,19 @@ class EinstellungenDialog(QDialog):
         self.todespost.setChecked(str(self.einst.value("todespost", "1")) == "1")
         self.todespost.toggled.connect(lambda v: self._setzen(todespost="1" if v else "0"))
         kl.addWidget(self.todespost)
+        zeile = QHBoxLayout()
+        self.ton_name = QLabel()
+        self.ton_name.setObjectName("klein")
+        waehlen, standard = QPushButton("Eigener Ton …"), QPushButton("Standard")
+        waehlen.clicked.connect(self._ton_waehlen)
+        standard.clicked.connect(lambda: self._ton_setzen(""))
+        anhoeren = QPushButton("Anhören")
+        anhoeren.clicked.connect(lambda: todespost.spielen(str(self.einst.value("eigener_ton", ""))))
+        for w in (waehlen, anhoeren, standard):
+            zeile.addWidget(w)
+        zeile.addWidget(self.ton_name, 1)
+        kl.addLayout(zeile)
+        self._ton_zeigen()
         self.updates = QCheckBox("Beim Start nach einer neuen Version suchen")
         self.updates.setChecked(str(self.einst.value("update_pruefen", "1")) == "1")
         self.updates.toggled.connect(lambda v: self._setzen(update_pruefen="1" if v else "0"))
