@@ -17,6 +17,7 @@ from PyQt6.QtWidgets import (QSystemTrayIcon, QApplication, QComboBox, QDialog, 
 import json
 
 from .band import Band, BandKnopf, avatar_bild, avatar_daten
+from . import spam_ansicht
 from . import betrug, VERSION, adressbuch_ansicht, einstellungen_ansicht, leiste as seitenleiste, autokonfig, signatur, ablage, abruf, aufruf, bilder, einladung, gkalender, google, kalender, kalender_ansicht, karte, ki, mailleser, schluessel, thunderbird, todespost, update_ui
 
 BLAU, ORANGE, GRUEN = "#5aa0e6", "#f5a623", "#39ff14"  # Grün nur für „NEU“
@@ -2499,8 +2500,10 @@ class Hauptfenster(QMainWindow):
         konten = KontenSeite(None, self.s, self.konto_hinzufuegen, self.einst)
         konten.geaendert.connect(self.konten_geaendert)
         sig = SignaturDialog(None, self.s, eingebettet=True)
-        d = einstellungen_ansicht.EinstellungenDialog(self, self.einst, self.aussehen_anwenden, [("Konten", konten), ("Signaturen", sig)], start)
+        spam = spam_ansicht.SpamSeite(self.s, self.pfad, self.demo)
+        d = einstellungen_ansicht.EinstellungenDialog(self, self.einst, self.aussehen_anwenden, [("Konten", konten), ("Signaturen", sig), ("Spam", spam)], start)
         d.exec()
+        spam.warten()
         sig.speichern(still=True)
         self.ordner_laden()
 
