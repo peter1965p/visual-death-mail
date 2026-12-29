@@ -62,5 +62,19 @@ class Betrug(unittest.TestCase):
             s.schliessen()
 
 
+class PrivatpostAlsSupport(unittest.TestCase):
+    def punkte(self, von, adresse):
+        m = {"von": von, "von_adresse": adresse, "an": "ich@beispiel.de", "betreff": "Nie wieder teuer", "text": "", "anhaenge": ""}
+        return betrug.urteil(m, {"ich@beispiel.de"})[1]
+
+    def test_magazin_von_support_bei_msn_fliegt(self):
+        self.assertGreaterEqual(self.punkte("Der Haut-Report", "support@msn.com"), betrug.VERSCHIEBEN)
+
+    def test_echte_leute_und_echte_absender_bleiben(self):
+        for von, adresse in (("Anna Muster", "anna@msn.com"), ("Microsoft Support", "support@outlook.com"),
+                             ("Haut-Report", "support@beispiel.de")):
+            self.assertLess(self.punkte(von, adresse), betrug.VERSCHIEBEN, adresse)
+
+
 if __name__ == "__main__":
     unittest.main()

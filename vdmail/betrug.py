@@ -11,6 +11,7 @@ WARNEN, VERSCHIEBEN = 4, 6       # ab diesen Punkten: Warnung bzw. (nur durch Me
 MARKEN = {"paypal": "paypal", "amazon": "amazon", "sparkasse": "sparkasse", "volksbank": "volksbank", "commerzbank": "commerzbank",
           "postbank": "postbank", "dhl": "dhl", "telekom": "telekom", "netflix": "netflix", "apple": "apple", "microsoft": "microsoft",
           "ebay": "ebay", "klarna": "klarna", "finanzamt": "elster", "ionos": "ionos", "strato": "strato"}
+PRIVATPOST = {"msn.com", "hotmail.com", "hotmail.de", "outlook.com", "outlook.de", "live.com", "live.de"}
 LOCKEN = ("seelenverwandt", "dich kennenlernen", "kennen zu lernen", "hingezogen", "heißeste", "einsam", "ernsthafte beziehung", "mein profil",
           "mein foto", "mein lieber", "lotterie", "gewinner", "erbschaft", "millionen", "bitcoin", "krypto", "potenz")
 DRUCK = ("konto gesperrt", "konto wurde gesperrt", "konto eingeschränkt", "verifizieren sie", "bestätigen sie ihre", "innerhalb von 24",
@@ -36,6 +37,8 @@ def merkmale(m, eigene: set[str]) -> list[tuple[int, str]]:
     alles = f"{betreff}\n{text}".lower()
     aus: list[tuple[int, str]] = []
     lokal, _, domain = adresse.partition("@")
+    if lokal == "support" and domain in PRIVATPOST and not re.search(r"microsoft|msn|outlook|hotmail", name.lower()):
+        aus.append((VERSCHIEBEN, f"„{name}“ schreibt von {adresse}: ein Privatpostfach, das sich als Support ausgibt"))
     marke = next((n for n, d in MARKEN.items() if re.search(rf"\b{n}\b", name.lower()) and d not in domain), None)
     if marke:
         aus.append((4, f"Gibt sich als „{marke}“ aus, schreibt aber von {domain or 'unbekannt'}"))
@@ -134,7 +137,7 @@ def urteil(m, eigene: set[str], bayes: Bayes | None = None) -> tuple[int, int, l
     return gesamt, fest, gruende
 
 
-REGELSTAND = 1      # hochzählen, wenn die Merkmale schärfer werden: dann wird der Posteingang einmal ganz neu durchgesehen
+REGELSTAND = 2      # hochzählen, wenn die Merkmale schärfer werden: dann wird der Posteingang einmal ganz neu durchgesehen
 
 
 def aussortieren(imap, speicher, konto: int, ordner_name: str, ordner: int, ab_uid: int, verschieben) -> int:
