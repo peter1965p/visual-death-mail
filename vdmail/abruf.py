@@ -191,8 +191,8 @@ MAX_ANHANG = 25 * 1024 * 1024   # was die meisten Anbieter noch annehmen
 
 
 def nachricht_bauen(von: str, an: str, betreff: str, text: str, in_antwort_auf: str | None = None,
-                    cc: str = "", bcc: str = "", anhaenge=(), references: str = "", signatur_html: str = "") -> EmailMessage:
-    """Baut die Mail. `anhaenge`: Dateipfade. Bcc steht nicht in der gesendeten Mail (send_message nimmt es heraus und liefert trotzdem aus)."""
+                    cc: str = "", bcc: str = "", anhaenge=(), references: str = "", signatur_html: str = "", bilder=None) -> EmailMessage:
+    """Baut die Mail. `anhaenge`: Dateipfade. `bilder`: {Platzhalter im Text wie „[Bild 1]“: PNG-Datei}, sie erscheinen an dieser Stelle. Bcc steht nicht in der gesendeten Mail (send_message nimmt es heraus und liefert trotzdem aus)."""
     if any(z in f"{an}{betreff}{von}{cc}{bcc}{in_antwort_auf or ''}{references}" for z in "\r\n"):
         raise ValueError("Zeilenumbruch in Kopfzeile (Einschleusung) abgelehnt.")
     m = EmailMessage()
@@ -205,17 +205,26 @@ def nachricht_bauen(von: str, an: str, betreff: str, text: str, in_antwort_auf: 
     if in_antwort_auf:
         m["In-Reply-To"] = in_antwort_auf
         m["References"] = (references + " " + in_antwort_auf).strip()
-    if signatur_html.strip():
+    gesamt = 0
+    bilder = {marke: Path(p).read_bytes() for marke, p in (bilder or {}).items() if marke in text}
+    if signatur_html.strip() or bilder:
         # Text und HTML nebeneinander; das Logo der Signatur hängt als eingebettetes Bild am HTML-Teil
         from . import signatur as sig
-        html, bilder = sig.bilder_einbetten(signatur_html)
-        m.set_content(text.rstrip() + f"\n\n{sig.TRENNER}\n" + sig.als_text(signatur_html))
-        m.add_alternative(sig.nachricht_html(text, html), subtype="html")
-        for cid, roh, art in bilder:
+        html, eingebettet = sig.bilder_einbetten(signatur_html)
+        m.set_content(text.rstrip() + f"\n\n{sig.TRENNER}\n" + sig.als_text(signatur_html) if signatur_html.strip() else text)
+        ganz = sig.nachricht_html(text, html)
+        for i, (marke, roh) in enumerate(bilder.items(), 1):
+            cid = f"bild{i}.{make_msgid(domain='vdmail').strip('<>')}"
+            ganz = ganz.replace(marke, f'<img src="cid:{cid}" alt="{marke.strip("[]")}" style="max-width:100%;height:auto">')
+            eingebettet.append((cid, roh, "png"))
+            gesamt += len(roh)
+        m.add_alternative(ganz, subtype="html")
+        for cid, roh, art in eingebettet:
             m.get_payload()[1].add_related(roh, "image", art, cid=f"<{cid}>", disposition="inline")
     else:
         m.set_content(text)
-    gesamt = 0
+    if gesamt > MAX_ANHANG:
+        raise ValueError(f"Die Bilder sind zusammen größer als {MAX_ANHANG // (1024 * 1024)} MB; die meisten Anbieter lehnen das ab.")
     for pfad in anhaenge:
         p = Path(pfad)
         daten = p.read_bytes()

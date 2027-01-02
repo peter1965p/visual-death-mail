@@ -277,6 +277,9 @@ class Doppelordner(unittest.TestCase):
               "[Google Mail]/Papierkorb": 0, "[Google Mail]/Spam": 467, "Junk": 0, "Junk-E-Mail": 0, "[Google Mail]/Gesendet": 3,
               "Notes": 0, "Work": 0}
 
+    def setUp(self):
+        QSettings("visual-death", "mail").clear()
+
     def baue(self, ordner):
         self.pfad = os.path.join(tempfile.mkdtemp(), "m.db")
         s = Speicher(self.pfad)
@@ -301,15 +304,29 @@ class Doppelordner(unittest.TestCase):
             lauf(f.baum.topLevelItem(i))
         return liste
 
-    def test_leere_doppel_sind_weg_gefuellte_bleiben(self):
+    def test_leere_doppel_sind_weg_gefuellte_zusammengefasst(self):
         f = self.baue(self.ORDNER)
         n = self.namen(f)
         f.close()
-        self.assertEqual(n.count("Entwürfe"), 2)        # beide mit Mails (4 und 7) bleiben
+        self.assertEqual(n.count("Entwürfe"), 1)        # beide mit Mails (4 und 7) in einem Eintrag
         self.assertEqual(n.count("Papierkorb"), 1)      # nur der mit den 18 Mails
         self.assertEqual(n.count("Spam"), 1)            # Junk und Junk-E-Mail (leer) weg, Spam mit 467 bleibt
         self.assertIn("Notes", n)                        # eigene leere Ordner bleiben
         self.assertIn("Work", n)
+
+    def test_zusammengefasst_zeigt_mails_aus_beiden(self):
+        f = self.baue(self.ORDNER)
+        (haupt, ids), = [(h, i) for h, i in f.zusammen.items()]
+        self.assertEqual(len(ids), 2)
+        self.assertEqual(len(f._nachrichten(haupt)), 11)
+        konto = f.s.konten()[0]["id"]
+        f.sel = (konto, haupt)
+        f.ordner_laden()
+        f.auffrischen()
+        self.assertEqual((f.sel, len(f.modell.zeilen)), ((konto, haupt), 11))
+        f.alles_gelesen(konto, haupt)
+        self.assertTrue(all(z["gelesen"] for z in f._nachrichten(haupt)))
+        f.close()
 
     def test_einer_je_rolle_bleibt_auch_wenn_alle_leer(self):
         f = self.baue({"INBOX": 1, "Trash": 0, "[Gmail]/Trash": 0, "Drafts": 0})

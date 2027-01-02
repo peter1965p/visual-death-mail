@@ -215,7 +215,7 @@ class EinstellungenDialog(QDialog):
         self.updates.setChecked(str(self.einst.value("update_pruefen", "1")) == "1")
         self.updates.toggled.connect(lambda v: self._setzen(update_pruefen="1" if v else "0"))
         kl.addWidget(self.updates)
-        self.leer_aus = QCheckBox("Leere Doppelordner ausblenden (z. B. zweiter „Entwürfe“ ohne Mails)")
+        self.leer_aus = QCheckBox("Doppelte Ordner zusammenfassen (z. B. zwei „Entwürfe“ in einem)")
         self.leer_aus.setChecked(str(self.einst.value("ordner_leer_aus", "1")) == "1")
         self.leer_aus.toggled.connect(lambda v: self._setzen(ordner_leer_aus="1" if v else "0"))
         kl.addWidget(self.leer_aus)

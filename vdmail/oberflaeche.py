@@ -4,6 +4,7 @@ import os
 import html
 import re
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 from datetime import datetime
@@ -1271,6 +1272,33 @@ def smtp_fuer(k):
     return abruf.smtp_verbinden(k["smtp_server"], k["benutzer"] or k["adresse"], kennwort, k["smtp_port"] or 465)
 
 
+class MailText(QPlainTextEdit):
+    """Textfeld der neuen Mail: Strg+V fügt auch Bilder aus der Zwischenablage ein, kopierte oder hereingezogene Dateien werden Anhänge."""
+    bild = pyqtSignal(QImage)
+    dateien = pyqtSignal(list)
+
+    @staticmethod
+    def _art(d) -> str:
+        if d.hasUrls() and all(u.isLocalFile() and Path(u.toLocalFile()).is_file() for u in d.urls()):
+            return "dateien"
+        # Textprogramme legen zum Text oft noch ein Bild davon ab; dann ist der Text gemeint
+        return "bild" if d.hasImage() and not d.text().strip() else ""
+
+    def canInsertFromMimeData(self, d):
+        return bool(self._art(d)) or super().canInsertFromMimeData(d)
+
+    def insertFromMimeData(self, d):
+        art = self._art(d)
+        if art == "dateien":
+            return self.dateien.emit([u.toLocalFile() for u in d.urls()])
+        if art == "bild":
+            b = d.imageData()
+            b = b.toImage() if isinstance(b, QPixmap) else b
+            if isinstance(b, QImage) and not b.isNull():
+                return self.bild.emit(b)
+        super().insertFromMimeData(d)
+
+
 class AdressEingabe(QLineEdit):
     """Adressfeld mit Vorschlägen wie bei Thunderbird: nach dem Tippen erscheinen bekannte Absender, mehrere Empfänger mit Komma."""
     def __init__(self, text="", adressen=()):
@@ -1278,6 +1306,7 @@ class AdressEingabe(QLineEdit):
         from PyQt6.QtCore import QStringListModel
         from PyQt6.QtWidgets import QCompleter
         self.c = QCompleter(QStringListModel(list(adressen), self), self)
+        self.c.setWidget(self)  # ohne zugehöriges Feld stürzt Qt ab, sobald es die Vorschläge zeigen will
         self.c.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
         self.c.setFilterMode(Qt.MatchFlag.MatchContains)
         self.c.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
@@ -1309,6 +1338,10 @@ class NeueMail(QDialog):
         self.konto = konto
         self.antwort_auf, self.references = antwort_auf, references
         self.anhaenge: list[str] = []
+        self.bilder: dict[str, str] = {}   # Platzhalter im Text („[Bild 1]“) → PNG-Datei
+        self._gezeigt: list[str] = []
+        self._ablage = tempfile.TemporaryDirectory(prefix="vdmail-bilder-")
+        self.finished.connect(lambda _: self._ablage.cleanup())
         self.setAcceptDrops(True)
         self.setWindowTitle("Neue Mail")
         self.resize(680, 600)
@@ -1344,7 +1377,10 @@ class NeueMail(QDialog):
             w.setVisible(bool(cc) and w in (self.l_cc, self.cc))
         self.b_cc.setVisible(not cc)
         form.addRow("Betreff", self.betreff)
-        self.text = QPlainTextEdit(signatur.einsetzen(text, self.sig_alt))
+        self.text = MailText(signatur.einsetzen(text, self.sig_alt))
+        self.text.bild.connect(self.bild_einfuegen)
+        self.text.dateien.connect(self.anhaenge_dazu)
+        self.text.textChanged.connect(self.bilder_pruefen)
         self.von.currentIndexChanged.connect(self.absender_gewechselt)
         lay = QVBoxLayout(self)
         lay.addLayout(form)
@@ -1358,7 +1394,8 @@ class NeueMail(QDialog):
         self.liste = QListWidget()
         self.liste.setMaximumHeight(84)
         self.liste.setVisible(False)
-        self.liste.setToolTip("Doppelklick entfernt den Anhang")
+        self.liste.setIconSize(QSize(64, 40))
+        self.liste.setToolTip("Doppelklick entfernt den Anhang oder das Bild")
         self.liste.itemDoubleClicked.connect(self.anhang_entfernen)
         lay.addWidget(self.liste)
         leiste = QHBoxLayout()
@@ -1396,8 +1433,34 @@ class NeueMail(QDialog):
                 self.anhaenge.append(p)
         self.anhang_anzeigen()
 
+    def bild_einfuegen(self, bild: QImage):
+        """Ein Bild aus der Zwischenablage: im Text steht „[Bild 1]“, in der gesendeten Mail an dieser Stelle das Bild."""
+        text, n = self.text.toPlainText(), 1
+        while f"[Bild {n}]" in text or f"[Bild {n}]" in self.bilder:
+            n += 1
+        pfad = os.path.join(self._ablage.name, f"Bild {n}.png")
+        if not bild.save(pfad, "PNG"):
+            return QMessageBox.warning(self, "Bild einfügen", "Das Bild aus der Zwischenablage ließ sich nicht übernehmen.")
+        self.bilder[f"[Bild {n}]"] = pfad
+        self.text.textCursor().insertText(f"[Bild {n}]")
+
+    def bilder_im_text(self) -> dict[str, str]:
+        """Nur Bilder, deren Platzhalter noch im Text steht; wer ihn löscht, nimmt das Bild heraus."""
+        text = self.text.toPlainText()
+        return {m: p for m, p in self.bilder.items() if m in text}
+
+    def bilder_pruefen(self):
+        if list(self.bilder_im_text()) != self._gezeigt:
+            self.anhang_anzeigen()
+
     def anhang_entfernen(self, item):
         p = item.data(Qt.ItemDataRole.UserRole)
+        if p in self.bilder:
+            c = self.text.document().find(p)
+            while not c.isNull():
+                c.removeSelectedText()
+                c = self.text.document().find(p)
+            return
         if p in self.anhaenge:
             self.anhaenge.remove(p)
         self.anhang_anzeigen()
@@ -1405,15 +1468,25 @@ class NeueMail(QDialog):
     def anhang_anzeigen(self):
         self.liste.clear()
         gesamt = 0
+        drin = self.bilder_im_text()
+        self._gezeigt = list(drin)
+        for marke, p in drin.items():
+            groesse = Path(p).stat().st_size
+            gesamt += groesse
+            it = QListWidgetItem(QIcon(p), f"{marke[1:-1]} im Text   ({groesse / 1024:,.0f} KB)".replace(",", "."))
+            it.setData(Qt.ItemDataRole.UserRole, marke)
+            self.liste.addItem(it)
         for p in self.anhaenge:
             groesse = Path(p).stat().st_size
             gesamt += groesse
             it = QListWidgetItem(f"📎 {Path(p).name}   ({groesse / 1024:,.0f} KB)".replace(",", "."))
             it.setData(Qt.ItemDataRole.UserRole, p)
             self.liste.addItem(it)
-        self.liste.setVisible(bool(self.anhaenge))
+        self.liste.setVisible(bool(self.anhaenge or drin))
         zu_gross = gesamt > abruf.MAX_ANHANG
-        self.s_anhang.setText(("⚠ zusammen über 25 MB, wird abgelehnt" if zu_gross else f"{len(self.anhaenge)} Anhang" + ("" if len(self.anhaenge) == 1 else "e") + f" · {gesamt / 1048576:.1f} MB") if self.anhaenge else "")
+        zahl = [f"{len(drin)} Bild" + ("" if len(drin) == 1 else "er")] if drin else []
+        zahl += [f"{len(self.anhaenge)} " + ("Anhang" if len(self.anhaenge) == 1 else "Anhänge")] if self.anhaenge else []
+        self.s_anhang.setText("" if not zahl else "⚠ zusammen über 25 MB, wird abgelehnt" if zu_gross else " · ".join(zahl + [f"{gesamt / 1048576:.1f} MB"]))
 
     def dragEnterEvent(self, e):
         if e.mimeData().hasUrls():
@@ -1481,7 +1554,7 @@ class NeueMail(QDialog):
         if not self.betreff.text().strip() and QMessageBox.question(
                 self, "Ohne Betreff senden?", "Die Mail hat keinen Betreff. Trotzdem senden?") != QMessageBox.StandardButton.Yes:
             return
-        if re.search(r"(?i)\b(anbei|angehängt|im anhang|attached|attachment)\b", self.text.toPlainText().split("\n-- ")[0]) and not self.anhaenge and QMessageBox.question(
+        if re.search(r"(?i)\b(anbei|angehängt|im anhang|attached|attachment)\b", self.text.toPlainText().split("\n-- ")[0]) and not self.anhaenge and not self.bilder_im_text() and QMessageBox.question(
                 self, "Anhang vergessen?", "Im Text steht etwas von einem Anhang, aber es ist nichts angehängt.\n\nTrotzdem senden?") != QMessageBox.StandardButton.Yes:
             return
         if self.demo or not self.konto or not self.konto["smtp_server"]:
@@ -1492,12 +1565,14 @@ class NeueMail(QDialog):
         try:
             msg = abruf.nachricht_bauen(k["adresse"], self.an.text().strip().rstrip(","), self.betreff.text().strip(), self.text.toPlainText(),
                                         self.antwort_auf or None, self.cc.text().strip().rstrip(","), self.bcc.text().strip().rstrip(","),
-                                        self.anhaenge, self.references, self.sig_html)
+                                        self.anhaenge, self.references, self.sig_html, self.bilder_im_text())
             smtp = smtp_fuer(k)
             try:
                 abruf.senden(smtp, msg)
             finally:
                 smtp.quit()
+            if hasattr(self.parent(), "status"):
+                self.parent().status(f"✓ Gesendet um {datetime.now():%H:%M} an {msg['To'] or msg['Cc'] or msg['Bcc']}")
             self.kopie_ablegen(k, msg)
         except Exception as e:  # noqa: BLE001
             QApplication.restoreOverrideCursor()
@@ -1521,6 +1596,7 @@ class Hauptfenster(QMainWindow):
         if self.alle:
             self.konto = None
         self.ordner = None
+        self.zusammen = {}   # Ordner-ID → alle IDs, die unter diesem Eintrag zusammengefasst sind
         self.sel = None      # (Konto-ID oder 0 für „Alle Konten“, Ordner-ID oder Sammelansicht)
         self.vorzug = None   # Konto, dessen Posteingang beim nächsten Aufbau markiert werden soll
         self._zu = set()     # eingeklappte Konten
@@ -1823,7 +1899,7 @@ class Hauptfenster(QMainWindow):
             return self.s.stille(None if self.alle or not self.konto else self.konto["id"])
         if isinstance(ordner, str):
             return self.s.sammel(ordner)
-        return self.s.nachrichten(ordner)
+        return self.s.nachrichten(self.zusammen.get(ordner, ordner))
 
     SONDER = (  # (Merkmal im Ordnernamen, Symbol, Rang) – so ordnet auch Thunderbird: Posteingang, Entwürfe, Gesendet …
         ("inbox", "📥", 0), ("draft", "📝", 1), ("entw", "📝", 1), ("sent", "📤", 2), ("gesendet", "📤", 2),
@@ -1851,6 +1927,27 @@ class Hauptfenster(QMainWindow):
             weg.update(id(e) for e in (leer if mit else leer[1:]))
         return [e for e in eintraege if id(e) not in weg]
 
+    def zusammenfassen(self, eintraege):
+        """Zwei gefüllte Ordner derselben Rolle (z. B. „Drafts“ und „Entwürfe“ bei Gmail) werden ein Eintrag mit den Mails aus beiden.
+        Nur Entwürfe, Gesendet, Spam und Papierkorb; auf dem Server bleibt alles, wie es ist."""
+        gruppen: dict[int, list] = {}
+        for e in eintraege:
+            if e[0] in (1, 2, 5, 6) and len(e[1]) == 1:
+                gruppen.setdefault(e[0], []).append(e)
+        ersatz, weg = {}, set()
+        for gruppe in gruppen.values():
+            if len(gruppe) < 2:
+                continue
+            gruppe = sorted(gruppe, key=lambda e: e[2]["id"])
+            haupt = gruppe[0]
+            o = dict(haupt[2])
+            for feld in ("gesamt", "ungelesen"):
+                o[feld] = sum(e[2][feld] for e in gruppe)
+            self.zusammen[o["id"]] = [e[2]["id"] for e in gruppe]
+            ersatz[id(haupt)] = (haupt[0], haupt[1], o)
+            weg.update(id(e) for e in gruppe[1:])
+        return [ersatz.get(id(e), e) for e in eintraege if id(e) not in weg]
+
     @classmethod
     def ordner_art(cls, name: str):
         """(Symbol, Rang, Anzeigename) eines Ordners aus seinem Namen; die üblichen englischen Namen werden deutsch gezeigt."""
@@ -1872,6 +1969,7 @@ class Hauptfenster(QMainWindow):
         fett = QFont(b.font())
         fett.setBold(True)
         gefunden = {}
+        self.zusammen = {}
 
         def zeile(eltern, symbol, text, daten, zahl=0, kopf=False):
             it = QTreeWidgetItem(eltern if eltern is not None else b)
@@ -1910,7 +2008,7 @@ class Hauptfenster(QMainWindow):
                 if teile:
                     eintraege.append((self.ordner_art(teile[-1])[1], teile, o))
             if self.einst.value("ordner_leer_aus", "1") in ("1", 1, True, "true"):
-                eintraege = self.ohne_leere_doppel(eintraege)
+                eintraege = self.zusammenfassen(self.ohne_leere_doppel(eintraege))
             gruppen = {}
             for rang, teile, o in sorted(eintraege, key=lambda e: (e[0], [t.lower() for t in e[1]])):
                 eltern = kopf
@@ -1971,7 +2069,7 @@ class Hauptfenster(QMainWindow):
         m.exec(self.baum.viewport().mapToGlobal(pos))
 
     def alles_gelesen(self, konto: int, ordner: int | None):
-        n = self.s.ordner_gelesen(konto, ordner)
+        n = sum(self.s.ordner_gelesen(konto, o) for o in self.zusammen.get(ordner, [ordner]))
         self.status(f"{n} Mail{'' if n == 1 else 's'} als gelesen markiert." if n else "Keine ungelesenen Mails.")
         self.auffrischen()
 

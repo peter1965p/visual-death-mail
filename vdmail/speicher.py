@@ -205,10 +205,12 @@ class Speicher:
         except sqlite3.Error:
             pass
 
-    def nachrichten(self, ordner: int, grenze: int = 500, ab: int = 0):
+    def nachrichten(self, ordner, grenze: int = 500, ab: int = 0):
+        """Mails eines Ordners (ID) oder mehrerer zusammengefasster Ordner (Liste von IDs), neueste zuerst."""
+        ids = [ordner] if isinstance(ordner, int) else list(ordner)
         return self.db.execute(
             "select id, von, von_adresse, betreff, datum, gelesen, markiert, anhaenge != '' as anhang, tracker, substr(text, 1, 160) as vorschau "
-            "from nachrichten where ordner=? order by datum desc limit ? offset ?", (ordner, grenze, ab)).fetchall()
+            f"from nachrichten where ordner in ({','.join('?' * len(ids))}) order by datum desc limit ? offset ?", (*ids, grenze, ab)).fetchall()
 
     def nachricht(self, nid: int):
         return self.db.execute("select * from nachrichten where id=?", (nid,)).fetchone()
